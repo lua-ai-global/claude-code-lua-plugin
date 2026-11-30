@@ -16,9 +16,10 @@
 // `preview_webapp {route}` call showed a record for this session (lib/shared-read-check.mjs). A Leads page went live
 // reading `leads` that nothing wrote, because the builder had been told a test chat could not write shared data.
 
+import { homedir } from 'node:os';
 import { runHook, checkNodeVersion, isMainScript } from '../lib/hook-runtime.mjs';
 import { buildSessionId, isBuildSession, SESSION_MCP_SERVER } from '../lib/session-mode.mjs';
-import { checkSharedReads, formatSharedFindings, readRecord } from '../lib/shared-read-check.mjs';
+import { checkSharedReads, formatSharedFindings, readRecord, recordPath } from '../lib/shared-read-check.mjs';
 import { agentRoots, checkWebApps, formatFindings } from '../lib/webapp-check.mjs';
 
 const WHEN = {
@@ -39,7 +40,7 @@ export function decide(input, env = process.env, check = checkWebApps, roots = a
   const cwd = input?.cwd || process.cwd();
   const notes = [
     formatFindings(check(cwd), when),
-    when === 'release' ? formatSharedFindings(shared(cwd, env)) : null,
+    when === 'release' ? sharedNote(shared, cwd, env) : null,
     allAgentsNote(input?.tool_input, roots(cwd).length, when),
   ].filter(Boolean);
   return notes.length ? { warn: notes.join('\n') } : null;
@@ -49,10 +50,20 @@ export function decide(input, env = process.env, check = checkWebApps, roots = a
  * The release's unproved shared reads: every one when the session id is unknown (nothing can have been recorded).
  * @param {string} cwd
  * @param {Record<string, string|undefined>} env
+ * @param {string} [home] — where the session's record lives (tests)
  */
-export function sharedFindings(cwd, env) {
+export function sharedFindings(cwd, env, home = homedir()) {
   const id = buildSessionId(env);
-  return checkSharedReads(cwd, id ? readRecord(id).proved : []);
+  return checkSharedReads(cwd, id ? readRecord(id, recordPath(id, home)).proved : []);
+}
+
+/** The shared-read warning; a failure here never drops the other notes of the release. */
+export function sharedNote(shared, cwd, env) {
+  try {
+    return formatSharedFindings(shared(cwd, env));
+  } catch {
+    return null;
+  }
 }
 
 /**

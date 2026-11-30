@@ -3,7 +3,7 @@
 // seen with one. Silent: it adds no context, and it does nothing outside a build session or for a call without `route`.
 // See lib/shared-read-check.mjs.
 
-import { runHook, checkNodeVersion, isMainScript } from '../lib/hook-runtime.mjs';
+import { runHook, checkNodeVersion, isMainScript, log } from '../lib/hook-runtime.mjs';
 import { buildSessionId, isBuildSession, sessionTool } from '../lib/session-mode.mjs';
 import { recordPreviewCall } from '../lib/shared-read-check.mjs';
 
@@ -15,9 +15,10 @@ const PREVIEW = sessionTool('preview_webapp');
  * @param {typeof recordPreviewCall} [record]
  * @returns {null}
  */
-export function decide(input, env = process.env, record = recordPreviewCall) {
+export function decide(input, env = process.env, record = recordPreviewCall, note = log.toClaudeCode) {
   if (input?.tool_name !== PREVIEW || !isBuildSession(env)) return null;
-  record(input, buildSessionId(env));
+  // A result this code cannot read would leave every page "not tested" in silence: say so in the hook log.
+  if (record(input, buildSessionId(env))?.why === 'unread') note('record-preview-call: the preview_webapp result had no readable `call`; nothing was recorded.');
   return null;
 }
 

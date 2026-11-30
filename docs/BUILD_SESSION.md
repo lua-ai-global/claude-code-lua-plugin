@@ -38,6 +38,8 @@ The table is `lib/session-commands.mjs`, vendored from lua-core-services `packag
 | `confirm-deploy` | Blocks every gated production verb (`DEPLOY_DENIED_SESSION`); the `LUA_DEPLOY_CONFIRMED=1` prefix is void. Deploy names `request_release`; `version promote`, activations and template releases name `request_action` |
 | `block-auto-deploy`, `block-auth-configure`, `block-device-secret` | Still block, with session wording |
 | `post-deploy-smoke` | Never pings production |
+| `check-webapp-release` (PreToolUse `stage_for_test` / `request_release`) | Static web-app check, warn only; before `request_release` also `shared-untested`: page routes that read a `Data.shared` collection no preview call showed a record of |
+| `record-preview-call` (new, PostToolUse `preview_webapp`) | Remembers which route calls showed a record, for `shared-untested`; adds no context |
 | `detect-project`, `inject-context` | No `/lua-doctor` pointer; one `[lua] live build session` line per prompt |
 
 Session mode never removes a block. `test/hooks/session-mode.test.mjs` checks that everything blocked interactively or headless is blocked in a session too.

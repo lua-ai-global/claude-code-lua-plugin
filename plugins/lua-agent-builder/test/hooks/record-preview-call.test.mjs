@@ -13,14 +13,22 @@ const SESSION = { LUA_BUILD_SESSION: '1', LUA_BUILD_SESSION_ID: 'bs_abc-1' };
 const CALL = {
   tool_name: PREVIEW,
   tool_input: { name: 'leads', route: 'GET /leads' },
-  tool_response: { structuredContent: { url: 'u', call: { status: 200, bodyKind: 'json', body: '<preview-output note="n">\n{"items":[{"name":"Pavel"}]}\n</preview-output>' } } },
+  tool_response: { structuredContent: { url: 'u', call: { status: 200, bodyKind: 'json', body: '<preview-output note="n">\n{"leads":[{"name":"Pavel"}]}\n</preview-output>' } } },
 };
 
 describe('decide', () => {
   test('records a preview_webapp call in a session with its id, and adds no context', () => {
     const seen = [];
-    expect(decide(CALL, SESSION, (input, id) => seen.push([input.tool_input.route, id]))).toBeNull();
+    const notes = [];
+    expect(decide(CALL, SESSION, (input, id) => (seen.push([input.tool_input.route, id]), null), (m) => notes.push(m))).toBeNull();
     expect(seen).toEqual([['GET /leads', 'bs_abc-1']]);
+    expect(notes).toEqual([]);
+  });
+
+  test('an answer it cannot read is noted in the hook log, never in context', () => {
+    const notes = [];
+    expect(decide(CALL, SESSION, () => ({ why: 'unread' }), (m) => notes.push(m))).toBeNull();
+    expect(notes).toEqual(['record-preview-call: the preview_webapp result had no readable `call`; nothing was recorded.']);
   });
 
   test('does nothing outside a session or for another tool', () => {
@@ -57,6 +65,6 @@ describe('script entry point (spawned)', () => {
     expect(r.exitCode).toBe(0);
     expect(r.stdout).toBe('');
     const doc = JSON.parse(readFileSync(join(home, '.cache', 'lua-agent-builder', 'shared-reads-bs_abc-1.json'), 'utf8'));
-    expect(doc).toMatchObject({ sessionId: 'bs_abc-1', proved: [{ app: 'leads', route: 'GET /leads' }] });
+    expect(doc).toMatchObject({ sessionId: 'bs_abc-1', proved: [{ app: 'leads', route: 'GET /leads', keys: ['leads'] }] });
   });
 });

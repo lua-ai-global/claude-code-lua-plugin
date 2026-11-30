@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { allAgentsNote, decide, sharedFindings } from '../../hooks/check-webapp-release.mjs';
+import { allAgentsNote, decide, sharedFindings, sharedNote } from '../../hooks/check-webapp-release.mjs';
 import { runHook } from '../helpers/run-hook.mjs';
 
 const SESSION = { LUA_BUILD_SESSION: '1' };
@@ -86,14 +86,27 @@ describe('shared reads no test showed (1.20.14, LUA-2497)', () => {
     expect(decide({ tool_name: RELEASE, cwd: '/w' }, SESSION, () => [], () => ['/w'], () => [])).toBeNull();
   });
 
+  test('a failing shared check drops only its own note', () => {
+    const boom = () => {
+      throw new Error('boom');
+    };
+    const release = decide({ tool_name: RELEASE, cwd: '/w' }, SESSION, () => ONE, () => ['/w'], boom);
+    expect(release.warn).toContain('[tabs-width]');
+    expect(sharedNote(boom, '/w', SESSION)).toBeNull();
+  });
+
   test('sharedFindings reads the session record; with no session id nothing is proved', () => {
     const dir = mkdtempSync(join(tmpdir(), 'lua-shared-release-'));
     try {
       const app = join(dir, 'src', 'apps', 'leads');
       mkdirSync(app, { recursive: true });
       writeFileSync(join(app, 'app.ts'), "const crm = Data.shared('crm');\nexport default defineWebApp({ routes: { 'GET /leads': route({ handler: () => crm.get('leads', {}) }) } });\n");
-      expect(sharedFindings(dir, {})).toHaveLength(1);
-      expect(sharedFindings(dir, { LUA_BUILD_SESSION_ID: 'bs_never-recorded-0' })).toHaveLength(1);
+      expect(sharedFindings(dir, {}, dir)).toHaveLength(1);
+      expect(sharedFindings(dir, { LUA_BUILD_SESSION_ID: 'bs_never-recorded-0' }, dir)).toHaveLength(1);
+      const record = join(dir, '.cache', 'lua-agent-builder', 'shared-reads-bs_seen-1.json');
+      mkdirSync(dirname(record), { recursive: true });
+      writeFileSync(record, JSON.stringify({ sessionId: 'bs_seen-1', proved: [{ app: 'leads', route: 'GET /leads', keys: ['leads'] }] }));
+      expect(sharedFindings(dir, { LUA_BUILD_SESSION_ID: 'bs_seen-1' }, dir)).toEqual([]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
