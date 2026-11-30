@@ -201,8 +201,13 @@ export function recordKeys(value) {
 /** Whether a key holds records of `collection`: the same word (either one plural), a generic list key, or the whole. */
 export function keyShows(key, collection) {
   if (key === WHOLE || GENERIC_KEYS.has(key.toLowerCase())) return true;
-  const norm = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, '').replace(/(?:es|s)$/, '');
-  return norm(key) !== '' && norm(key) === norm(collection);
+  // Singular and plural forms: `lead`/`leads`, `case`/`cases`, `box`/`boxes`.
+  const forms = (s) => {
+    const base = s.toLowerCase().replace(/[^a-z0-9]/g, '');
+    return new Set([base, base.replace(/s$/, ''), base.replace(/es$/, '')].filter(Boolean));
+  };
+  const theirs = forms(collection);
+  return [...forms(key)].some((f) => theirs.has(f));
 }
 
 // Attribute values are quoted, so a `>` inside one does not end the tag.

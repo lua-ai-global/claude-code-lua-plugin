@@ -131,6 +131,9 @@ describe('recordKeys / keyShows', () => {
     expect(keyShows('*', 'leads')).toBe(true);
     expect(keyShows('escalations', 'leads')).toBe(false);
     expect(keyShows('user', 'leads')).toBe(false);
+    expect(keyShows('case', 'cases')).toBe(true);
+    expect(keyShows('boxes', 'box')).toBe(true);
+    expect(keyShows('status', 'stats')).toBe(false);
     expect(keyShows('stats', 'leads')).toBe(false);
     expect(keyShows('s', 'leads')).toBe(false);
   });
