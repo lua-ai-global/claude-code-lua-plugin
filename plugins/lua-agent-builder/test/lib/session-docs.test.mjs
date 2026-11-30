@@ -144,6 +144,22 @@ describe('session tool references', () => {
     expect(read('agents/lua-skill-builder.md')).toMatch(/\*\*One broken page must not blank the app\*\*/);
   });
 
+  // LUA-2497: a Leads page went live reading `leads` that nothing wrote; the builder had been told a test chat could
+  // not write shared data, so the hand-off was left for after the release.
+  test('1.20.14: hand-offs and the pages that read them are tested in the session, never after the release', () => {
+    const kb = read('lib/knowledge/build-session.md');
+    expect(kb).not.toMatch(/cannot be written from Try it|Try it cannot write a shared collection|dry-run record/);
+    expect(kb).toMatch(/every agent's `test_chat` and every `preview_webapp \{route\}` call reads and writes one session copy of the shared collections/);
+    expect(kb).toMatch(/its readers and writers are still an approval card before the release/);
+    expect(kb).toMatch(/A page that reads a shared collection no test chat wrote to is not tested/);
+    expect(kb).toMatch(/"The Leads page hasn't been checked: no test chat has written a lead yet\."/);
+    expect(kb).toMatch(/Never defer a hand-off to a record sent after the release/);
+    const prim = read('lib/knowledge/primitives.md');
+    expect(prim).not.toMatch(/a session's Try it may read but not write|a test session may read, not write/);
+    expect(prim).toMatch(/never left for after the release/);
+    expect(read('agents/lua-debug.md')).not.toMatch(/is a write from a test session \(reads are fine\)/);
+  });
+
   test('a session path never offers production chat or a deploy verb as the way to ship', () => {
     for (const file of commands) {
       const section = sessionSection(read(join('commands', file))) ?? '';

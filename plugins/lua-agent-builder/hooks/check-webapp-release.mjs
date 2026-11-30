@@ -11,9 +11,14 @@
 // 1.20.8: in a fleet session (more than one agent folder), a call with no `agentIds` restages or rebuilds EVERY
 // editable agent, one after the other (lua-core session-tools.service.ts stageForTest; lua-workflow-job
 // release-candidate.ts). A power user's 6-agent build took ~20 minutes; the note names the cost (build-session.md §2a).
+//
+// 1.20.14 (LUA-2497): before a release it also names each page route that reads a shared collection and that no
+// `preview_webapp {route}` call showed a record for this session (lib/shared-read-check.mjs). A Leads page went live
+// reading `leads` that nothing wrote, because the builder had been told a test chat could not write shared data.
 
 import { runHook, checkNodeVersion, isMainScript } from '../lib/hook-runtime.mjs';
-import { isBuildSession, SESSION_MCP_SERVER } from '../lib/session-mode.mjs';
+import { buildSessionId, isBuildSession, SESSION_MCP_SERVER } from '../lib/session-mode.mjs';
+import { checkSharedReads, formatSharedFindings, readRecord } from '../lib/shared-read-check.mjs';
 import { agentRoots, checkWebApps, formatFindings } from '../lib/webapp-check.mjs';
 
 const WHEN = {
@@ -26,13 +31,28 @@ const WHEN = {
  * @param {Record<string, string|undefined>} [env] — defaults to process.env (build-session switch)
  * @param {(cwd: string) => Array<{rule: string, file: string, line: number, message: string}>} [check]
  * @param {(cwd: string) => string[]} [roots] — the agent folders under the session (fleet: more than one)
+ * @param {(cwd: string, env: Record<string, string|undefined>) => Array<{rule: string, file: string, line: number, message: string}>} [shared]
  */
-export function decide(input, env = process.env, check = checkWebApps, roots = agentRoots) {
+export function decide(input, env = process.env, check = checkWebApps, roots = agentRoots, shared = sharedFindings) {
   const when = WHEN[input?.tool_name ?? ''];
   if (!when || !isBuildSession(env)) return null;
   const cwd = input?.cwd || process.cwd();
-  const notes = [formatFindings(check(cwd), when), allAgentsNote(input?.tool_input, roots(cwd).length, when)].filter(Boolean);
+  const notes = [
+    formatFindings(check(cwd), when),
+    when === 'release' ? formatSharedFindings(shared(cwd, env)) : null,
+    allAgentsNote(input?.tool_input, roots(cwd).length, when),
+  ].filter(Boolean);
   return notes.length ? { warn: notes.join('\n') } : null;
+}
+
+/**
+ * The release's unproved shared reads: every one when the session id is unknown (nothing can have been recorded).
+ * @param {string} cwd
+ * @param {Record<string, string|undefined>} env
+ */
+export function sharedFindings(cwd, env) {
+  const id = buildSessionId(env);
+  return checkSharedReads(cwd, id ? readRecord(id).proved : []);
 }
 
 /**

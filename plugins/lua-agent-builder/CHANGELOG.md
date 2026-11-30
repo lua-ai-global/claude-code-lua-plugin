@@ -2,6 +2,16 @@
 
 All notable changes to the `lua-agent-builder` plugin. Versions follow the tag `release-prod.yml` cuts from `package.json` (`v<version>`). lua-cli is a TypeScript SDK/CLI; it is unrelated to the Lua programming language.
 
+## 1.20.14 (LUA-2497)
+
+### Fixed
+
+- **Hand-offs between agents, and the pages that read them, are tested before the release** (`lib/knowledge/build-session.md` §1, §5, §6; `primitives.md` `Data.shared`; `agents/lua-debug.md`; `web-apps.md`). The builder was told a test chat cannot write a shared collection, so a hand-off and any page reading it were left for "one dry-run record after the release". That stopped being true on 18 Nov 2026: every test chat of a build session, and every `preview_webapp {route}` call, reads and writes one session copy of the shared collections. A prod estate-agency app went live with a Leads page reading `leads` that nothing wrote, and the owner found "No leads yet" himself. The rule is now: send the test chat that should write the record, run the receiving agent's test chat when it reads from a chat, then call `preview_webapp {route}` on the page's route and check the record and its fields. A page that reads a shared collection no test wrote to is listed under **Not tested yet** in plain words ("The Leads page hasn't been checked: no test chat has written a lead yet."). Outside a build session, `lua test` still rejects every `Data.shared` call.
+
+### Added
+
+- **`shared-untested`, a warn-only release check** (`lib/shared-read-check.mjs`, `hooks/record-preview-call.mjs`, `hooks/check-webapp-release.mjs`). A new PostToolUse hook on `preview_webapp` remembers, per build session, each route call that answered 2xx with at least one record that is not a sample (in `~/.cache/lua-agent-builder/shared-reads-<session>.json`, outside the agent folders). The session copy holds only what this session's tests wrote, so a record there came from a test. Before `request_release`, each web-app GET route that reads a `Data.shared` collection and that no recorded call showed a record for is named, with what to test and the plain words for the summary. Like every check there, it never blocks.
+
 ## 1.20.13 (LUA-2372)
 
 ### Fixed

@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { allAgentsNote, decide } from '../../hooks/check-webapp-release.mjs';
+import { allAgentsNote, decide, sharedFindings } from '../../hooks/check-webapp-release.mjs';
 import { runHook } from '../helpers/run-hook.mjs';
 
 const SESSION = { LUA_BUILD_SESSION: '1' };
@@ -68,6 +68,35 @@ describe('fleet speed note (1.20.8, build-session.md §2a)', () => {
     expect(both.warn).toContain('[lua] Speed');
     expect(allAgentsNote(undefined, 3, 'stage')).toContain('3 agent folders');
     expect(allAgentsNote(null, 1, 'release')).toBeNull();
+  });
+});
+
+describe('shared reads no test showed (1.20.14, LUA-2497)', () => {
+  const UNPROVED = [{ rule: 'shared-untested', file: 'q/src/apps/leads/app.ts', line: 9, message: '`GET /leads` of app "leads" reads the shared collection "leads"' }];
+  test('named before a release only, joined with the other notes', () => {
+    const seen = [];
+    const shared = (cwd, env) => (seen.push([cwd, env.LUA_BUILD_SESSION_ID]), UNPROVED);
+    const release = decide({ tool_name: RELEASE, cwd: '/w' }, { ...SESSION, LUA_BUILD_SESSION_ID: 'bs_1' }, () => ONE, () => ['/w'], shared);
+    expect(release.warn).toContain('[tabs-width]');
+    expect(release.warn).toContain('q/src/apps/leads/app.ts:9 [shared-untested]');
+    expect(release.warn).toContain('"Not tested yet"');
+    expect(release.block).toBeUndefined();
+    expect(seen).toEqual([['/w', 'bs_1']]);
+    expect(decide({ tool_name: STAGE, cwd: '/w' }, SESSION, () => [], () => ['/w'], shared)).toBeNull();
+    expect(decide({ tool_name: RELEASE, cwd: '/w' }, SESSION, () => [], () => ['/w'], () => [])).toBeNull();
+  });
+
+  test('sharedFindings reads the session record; with no session id nothing is proved', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lua-shared-release-'));
+    try {
+      const app = join(dir, 'src', 'apps', 'leads');
+      mkdirSync(app, { recursive: true });
+      writeFileSync(join(app, 'app.ts'), "const crm = Data.shared('crm');\nexport default defineWebApp({ routes: { 'GET /leads': route({ handler: () => crm.get('leads', {}) }) } });\n");
+      expect(sharedFindings(dir, {})).toHaveLength(1);
+      expect(sharedFindings(dir, { LUA_BUILD_SESSION_ID: 'bs_never-recorded-0' })).toHaveLength(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
