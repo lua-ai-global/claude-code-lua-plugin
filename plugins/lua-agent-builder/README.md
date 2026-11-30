@@ -23,7 +23,7 @@ plugins/lua-agent-builder/
 ├── .mcp.json                    # lua-platform (local stdio) + lua-docs (https://docs.heylua.ai/mcp) + ui (https://ui.lua.dev/mcp)
 ├── commands/                    # 25 slash commands
 ├── agents/                      # 11 subagents (architect, skill-builder, debug, deploy-pilot, auditor, qa, qa-cartographer, qa-player, qa-grader, qa-analyst, qa-reporter)
-├── hooks/                       # 16 Node ESM hooks + hooks.json (session-guard, session-context, session-untrusted-output: live build sessions only)
+├── hooks/                       # 19 Node ESM hooks + hooks.json (session-guard, session-context, session-untrusted-output: live build sessions only)
 ├── lib/
 │   ├── knowledge/               # primitives, workflows, cli-reference, integrations, decision-trees, log-drains, devices, web-apps, decisions, browser, build-session
 │   │   └── qa/                  # /lua-qa full prompts: rubric, ICP cards, player, red team, graders, analyst, fix-locus, mechanics, qualifying questions
