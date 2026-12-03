@@ -32,10 +32,16 @@ export function decide(input, env = process.env, fleetFolders = undefined) {
   // LUA-2372 (1.20.15): an unambiguous unpinned fleet command runs pinned to the shell's directory instead of being
   // refused. The session runs in bypassPermissions, so `allow` grants nothing more; confirm-deploy's deny still wins.
   if (d?.pin) {
+    // A pin needs the call's own input to rewrite. Without it, refuse rather than throw: a throw fails open and would
+    // run the unpinned command in whatever folder the shell was left in.
+    const toolInput = input?.tool_input;
+    if (!toolInput || typeof command !== 'string' || !command.trim()) {
+      return { block: true, reason: 'FLEET_FOLDER_UNPINNED: start the lua command with `cd /workspace/fleet/<agent> &&`.' };
+    }
     return {
       allow: true,
       reason: 'Pinned to its agent folder (LUA-2372).',
-      updatedInput: { ...input.tool_input, command: `${d.pin}${command}` },
+      updatedInput: { ...toolInput, command: `${d.pin}${command}` },
       context: d.warn,
     };
   }
