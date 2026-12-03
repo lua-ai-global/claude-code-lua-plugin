@@ -2,6 +2,12 @@
 
 All notable changes to the `lua-agent-builder` plugin. Versions follow the tag `release-prod.yml` cuts from `package.json` (`v<version>`). lua-cli is a TypeScript SDK/CLI; it is unrelated to the Lua programming language.
 
+## 1.20.15 (LUA-2372)
+
+### Fixed
+
+- **A fleet lua command whose folder is not in doubt runs pinned instead of being refused** (`lib/session-mode.mjs`, `hooks/session-guard.mjs`, `lib/hook-runtime.mjs`). When the shell is inside a real agent folder and the command names no other (a bare `lua compile --ci`, or a relative `cd` that leads to an agent folder), the session guard now runs the same command behind `cd <the shell's directory> &&` (the documented PreToolUse `updatedInput` rewrite) and tells the builder it did. That is exactly the command the `FLEET_FOLDER_UNPINNED` refusal named, so nothing runs that the refusal would not have led to, and a parallel call can no longer move the shell in between. Prod 30 Nov to 3 Dec, after 1.20.13: about 90 refusals across 15 of 18 team builds; 37 of 50 distinct refusals were this case, 4 more a relative `cd`, and builders mostly re-sent the bare command two or three times before adding the `cd`. Still refused: a command from the fleet root (no agent to pick), a chain that mixes a bare lua command with a pinned one, `--all-agents` from inside an agent folder, and a folder under the fleet that is not an agent. The session runs in `bypassPermissions`, so the hook's `allow` grants nothing extra; confirm-deploy's deny still wins.
+
 ## 1.20.14 (LUA-2497)
 
 ### Fixed

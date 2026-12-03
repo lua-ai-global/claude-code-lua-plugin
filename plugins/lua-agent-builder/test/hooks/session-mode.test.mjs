@@ -244,6 +244,67 @@ describe('session-guard decide()', () => {
     expect(sessionGuard({ tool_input: { command: 'lua build-session release --approve' } }, {})).toBeNull();
   });
 
+  // LUA-2372 (1.20.15): prod 30 Nov to 3 Dec, 37 of 50 FLEET_FOLDER_UNPINNED refusals were a bare command from inside
+  // an agent folder, and builders re-sent it bare. The hook now runs it pinned to that folder instead.
+  test('LUA-2372: a bare fleet command from inside an agent folder runs pinned, the rest of the input kept', () => {
+    const folders = () => ['front-desk', 'kitchen'];
+    const input = { tool_input: { command: 'lua compile --ci 2>&1 | tail -30', timeout: 600000, description: 'Compile' }, cwd: '/workspace/fleet/kitchen' };
+    const r = sessionGuard(input, SESSION, folders);
+    expect(r.allow).toBe(true);
+    expect(r.updatedInput).toEqual({ command: 'cd /workspace/fleet/kitchen && lua compile --ci 2>&1 | tail -30', timeout: 600000, description: 'Compile' });
+    expect(r.context).toContain('ran as `cd /workspace/fleet/kitchen && …`');
+    expect(r.context).toContain('Start the next one with `cd /workspace/fleet/<agent> &&`');
+  });
+
+  test('LUA-2372: a pinned approval-class command keeps its approval note', () => {
+    const folders = () => ['front-desk', 'kitchen'];
+    const r = sessionGuard({ tool_input: { command: 'lua integrations connect --integration slack' }, cwd: '/workspace/fleet/kitchen' }, SESSION, folders);
+    expect(r.updatedInput.command).toBe('cd /workspace/fleet/kitchen && lua integrations connect --integration slack');
+    expect(r.context).toContain('approval request');
+  });
+
+  test('LUA-2372: what stays refused — the fleet root, a chain mixing bare and pinned, --all-agents, a blocked verb', () => {
+    const folders = () => ['front-desk', 'kitchen'];
+    const at = (command, cwd) => sessionGuard({ tool_input: { command }, cwd }, SESSION, folders);
+    expect(at('lua compile --ci', '/workspace/fleet').block).toBe(true);
+    expect(at('lua test skill --ci; cd /workspace/fleet/kitchen && lua test skill --ci', '/workspace/fleet/kitchen').block).toBe(true);
+    expect(at('lua push all --all-agents --ci --force', '/workspace/fleet/kitchen').block).toBe(true);
+    expect(at('lua update', '/workspace/fleet/kitchen').block).toBe(true);
+    expect(at('cd nowhere && lua compile --ci', '/workspace/fleet').block).toBe(true);
+  });
+
+  test('LUA-2372: a pin with no tool input to rewrite is refused, never thrown (a throw fails open)', () => {
+    const one = () => ['kitchen'];
+    const two = () => ['front-desk', 'kitchen'];
+    expect(sessionGuard({ cwd: '/workspace/fleet/kitchen' }, SESSION, two)).toBeNull();
+    expect(sessionGuard({ tool_input: { command: '   ' }, cwd: '/workspace/fleet/kitchen' }, SESSION, one)).toBeNull();
+    const vanishing = { _n: 0, cwd: '/workspace/fleet/kitchen', get tool_input() { return this._n++ ? undefined : { command: 'lua compile --ci' }; } };
+    expect(sessionGuard(vanishing, SESSION, two)).toMatchObject({ block: true, reason: expect.stringMatching(/^FLEET_FOLDER_UNPINNED/) });
+  });
+
+  test('LUA-2372: a deploy pinned by the guard is still denied by confirm-deploy, bare or pinned', () => {
+    const two = () => ['front-desk', 'kitchen'];
+    const bare = 'lua deploy skill --name menu --set-version latest --force --ci';
+    const pinned = sessionGuard({ tool_input: { command: bare }, cwd: '/workspace/fleet/kitchen' }, SESSION, two);
+    expect(pinned.allow).toBe(true);
+    // Claude Code runs every PreToolUse hook on the call; one deny beats the guard's allow.
+    expect(confirmDeploy({ tool_input: { command: bare } }, SESSION)?.block).toBe(true);
+    expect(confirmDeploy({ tool_input: { command: pinned.updatedInput.command } }, SESSION)?.block).toBe(true);
+    const prefixed = `LUA_DEPLOY_CONFIRMED=1 ${bare}`;
+    expect(confirmDeploy({ tool_input: { command: `cd /workspace/fleet/kitchen && ${prefixed}` } }, SESSION)?.block).toBe(true);
+  });
+
+  test('LUA-2372: a relative cd whose chain leaves the fleet is not pinned', () => {
+    const two = () => ['front-desk', 'kitchen'];
+    for (const command of ['cd ../../tmp && lua compile --ci', 'cd .. && cd .. && lua compile --ci', 'cd ~/x && lua compile --ci']) {
+      expect([command, sessionGuard({ tool_input: { command }, cwd: '/workspace/fleet/kitchen' }, SESSION, two)?.block]).toEqual([command, true]);
+    }
+  });
+
+  test('LUA-2372: outside a fleet nothing is pinned', () => {
+    expect(sessionGuard({ tool_input: { command: 'lua compile --ci' }, cwd: '/workspace/agent' }, SESSION, () => ['kitchen'])).toBeNull();
+  });
+
   test('no input, no command: null', () => {
     expect(sessionGuard(null, SESSION)).toBeNull();
     expect(sessionGuard({}, SESSION)).toBeNull();

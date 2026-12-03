@@ -150,6 +150,10 @@ export async function runHook(hookName, decideFn, { eventName } = {}) {
           hookEventName: 'PreToolUse',
           permissionDecision: 'allow',
           permissionDecisionReason: decision.reason ?? `Approved by ${hookName}.`,
+          // LUA-2372: a decision may run the call with changed input (the documented PreToolUse rewrite) and tell
+          // Claude why.
+          ...(decision.updatedInput ? { updatedInput: decision.updatedInput } : {}),
+          ...(decision.context ? { additionalContext: decision.context } : {}),
         },
       }) + '\n');
       exit(0);

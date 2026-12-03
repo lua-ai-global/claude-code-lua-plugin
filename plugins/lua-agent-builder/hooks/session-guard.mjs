@@ -14,7 +14,8 @@
 // 1.20.1: in a FLEET session (shell under /workspace/fleet) a lua project command without its own absolute
 // `cd /workspace/fleet/<agent> &&` is blocked (FLEET_FOLDER_UNPINNED): the Bash calls share one working directory
 // and a `cd` carries into the next call, so a bare `lua compile` beside another agent's call compiled that agent.
-// The production verbs confirm-deploy gates stay blocked there (second line); this hook never allows anything.
+// The production verbs confirm-deploy gates stay blocked there (second line). 1.20.15 (LUA-2372): when the folder is
+// not in doubt, the hook runs the command behind `cd <shell directory> &&` (updatedInput) instead of refusing it.
 // It is a belt: the session's :8092 proxy is the boundary.
 
 import { runHook, checkNodeVersion, isMainScript } from '../lib/hook-runtime.mjs';
@@ -23,9 +24,28 @@ import { sessionCommandDecision } from '../lib/session-mode.mjs';
 /**
  * @param {{tool_input?: {command?: string}, cwd?: string}|null} input
  * @param {Record<string, string|undefined>} [env] — defaults to process.env (build-session switch)
+ * @param {() => string[]} [fleetFolders] — the fleet's agent folders (test seam)
  */
-export function decide(input, env = process.env) {
-  return sessionCommandDecision(input?.tool_input?.command ?? '', env, input?.cwd);
+export function decide(input, env = process.env, fleetFolders = undefined) {
+  const command = input?.tool_input?.command ?? '';
+  const d = sessionCommandDecision(command, env, input?.cwd, fleetFolders);
+  // LUA-2372 (1.20.15): an unambiguous unpinned fleet command runs pinned to the shell's directory instead of being
+  // refused. The session runs in bypassPermissions, so `allow` grants nothing more; confirm-deploy's deny still wins.
+  if (d?.pin) {
+    // A pin needs the call's own input to rewrite. Without it, refuse rather than throw: a throw fails open and would
+    // run the unpinned command in whatever folder the shell was left in.
+    const toolInput = input?.tool_input;
+    if (!toolInput || typeof command !== 'string' || !command.trim()) {
+      return { block: true, reason: 'FLEET_FOLDER_UNPINNED: start the lua command with `cd /workspace/fleet/<agent> &&`.' };
+    }
+    return {
+      allow: true,
+      reason: 'Pinned to its agent folder (LUA-2372).',
+      updatedInput: { ...toolInput, command: `${d.pin}${command}` },
+      context: d.warn,
+    };
+  }
+  return d;
 }
 
 /* istanbul ignore next */

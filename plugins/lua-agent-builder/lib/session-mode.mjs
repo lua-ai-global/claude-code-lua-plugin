@@ -281,13 +281,16 @@ function approvalNote(argv, c) {
  * Production verbs that confirm-deploy gates stay blocked by confirm-deploy (second line).
  *
  * In a FLEET session (1.20.1) a lua command must also say which agent folder it runs in, with its own absolute
- * `cd /workspace/fleet/<agent> &&` (fleetFolderReason).
+ * `cd /workspace/fleet/<agent> &&` (fleetFolderReason). LUA-2372 (1.20.15): when the folder is not in doubt (a bare
+ * command from inside an agent folder, or a relative `cd` that leads to one), the answer is `pin` instead of a block:
+ * the hook runs the same command behind `cd <the shell's directory now> &&`, which is exactly the command the refusal
+ * used to tell the builder to send, without the wasted turn.
  *
  * @param {unknown} command
  * @param {Record<string, string|undefined>} [env]
  * @param {string} [cwd] — the hook input's `cwd` (Claude Code's shell directory when the call was made)
  * @param {() => string[]} [fleetFolders] — the fleet's agent folders now (test seam; read only when needed)
- * @returns {{block: true, reason: string}|{warn: string}|null}
+ * @returns {{block: true, reason: string}|{pin: string, warn: string}|{warn: string}|null}
  */
 export function sessionCommandDecision(command, env = process.env, cwd = undefined, fleetFolders = fleetAgentFolders) {
   if (!isBuildSession(env)) return null;
@@ -295,7 +298,7 @@ export function sessionCommandDecision(command, env = process.env, cwd = undefin
   const warns = [];
   const invocations = findLuaInvocations(command);
   const folder = fleetFolderReason(command, invocations, cwd, fleetFolders);
-  if (folder) blocks.push(folder);
+  if (typeof folder === 'string') blocks.push(folder);
   for (const { argv } of invocations) {
     if (argv.length === 0) continue; // bare `lua` prints help
     const c = classifyLuaCommand(argv);
@@ -304,8 +307,18 @@ export function sessionCommandDecision(command, env = process.env, cwd = undefin
     else if (c.class === 'approval' && !isLocalEnvEdit(argv) && !isHelpOrVersion(argv)) warns.push(approvalNote(argv, c));
   }
   if (blocks.length) return { block: true, reason: [...new Set(blocks)].join('\n') };
+  if (folder?.pin) return { pin: `cd ${shellWord(folder.pin)} && `, warn: [pinNote(folder.pin), ...new Set(warns)].join('\n') };
   if (warns.length) return { warn: [...new Set(warns)].join('\n') };
   return null;
+}
+
+/** LUA-2372: what the builder is told when the hook pinned its command, so the next one carries its own `cd`. */
+function pinNote(dir) {
+  return (
+    `[lua build session] This command ran as \`cd ${shellWord(dir)} && …\`: in a fleet session every Bash call shares ` +
+    'one working directory, so a lua command names its agent folder itself. Start the next one with ' +
+    `\`cd ${FLEET_DIR}/<agent> &&\`.`
+  );
 }
 
 /** shared-types `BUILD_SESSION_POD_FLEET_DIR`: a fleet session runs here, one folder per agent. */
@@ -350,7 +363,7 @@ export function fleetAgentFolders(root = FLEET_DIR) {
  * @param {Array<{argv: string[]}>} invocations
  * @param {string|undefined} cwd
  * @param {() => string[]} fleetFolders
- * @returns {string|null}
+ * @returns {string|{pin: string}|null} — a refusal, or the directory to pin the command to (LUA-2372), or null
  */
 function fleetFolderReason(command, invocations, cwd, fleetFolders) {
   const projectCommands = invocations.filter(({ argv }) => argv.length > 0 && !isHelpOrVersion(argv) && argv[0] !== 'build-session');
@@ -372,23 +385,28 @@ function fleetFolderReason(command, invocations, cwd, fleetFolders) {
     return null;
   }
   const cwdFolder = typeof cwd === 'string' && cwd.startsWith(`${FLEET_DIR}/`) ? cwd.slice(FLEET_DIR.length + 1).split('/')[0] : '';
+  // `--all-agents` walks the agent folders below where it starts, so it is never pinned to one agent's folder.
+  const allAgents = projectCommands.some(({ argv }) => argv.includes('--all-agents'));
   const noCd = dirs.every((d) => d === undefined);
   if (cwdFolder && noCd) {
     // LUA-2372: a catalog read answers the same from every agent folder, so the folder the shell is in is fine.
     if (projectCommands.every(({ argv }) => isFolderFreeRead(argv))) return null;
     const folders = fleetFolders();
     if (folders.length === 1 && folders[0] === cwdFolder) return null;
+    // LUA-2372 (1.20.15): the shell is inside a real agent folder and the command names no other, so it means this
+    // one. Pin it to the directory the shell is in now; a parallel call can no longer move it in between. Prod 30 Nov
+    // to 3 Dec: 37 of 50 refusals were this case, and builders re-sent the bare command instead of the one named.
+    if (folders.includes(cwdFolder) && !allAgents) return { pin: cwd };
   }
-  // LUA-2372: `cd beta && lua …` names its agent, but relative to a shell another call may move; name it absolutely.
+  // LUA-2372: `cd beta && lua …` names its agent, but relative to a shell another call may move. 1.20.15: when it
+  // leads to a real agent folder, pin the relative path's starting point (the shell's directory now) instead.
   const relativeFolder = noCd ? '' : relativeCdFolder(command, projectCommands, cwd, fleetFolders);
+  if (relativeFolder && !allAgents) return { pin: cwd };
   return (
     `FLEET_FOLDER_UNPINNED: in a fleet session every Bash call shares one working directory and a \`cd\` in one call ` +
     `carries into the next, so \`lua ${projectCommands[0].argv.slice(0, 2).join(' ')}\` would run in whichever agent ` +
     `folder the shell was left in (${cwd ? `now ${cwd}` : 'unknown'}). ` +
-    (relativeFolder
-      ? `Run exactly this: \`cd ${FLEET_DIR}/${relativeFolder} && lua ${projectCommands[0].argv.map(shellWord).join(' ')}\` ` +
-        '(an absolute folder, not a relative `cd`).'
-      : fleetFolderFix(command, projectCommands[0].argv, noCd ? cwdFolder : '', fleetFolders)) +
+    fleetFolderFix(command, projectCommands[0].argv, noCd ? cwdFolder : '', fleetFolders) +
     ' Keep the `cd` in front; removing flags or `| tail` does not help. One agent per command, also when you send ' +
     'several at once.'
   );
@@ -414,8 +432,8 @@ function isFolderFreeRead(argv) {
 
 /**
  * The agent folder a single lua command's relative `cd`s lead to from the shell's directory, when that folder exists
- * in the fleet; else ''. Used only to word the refusal: a relative `cd` is still refused, because a parallel call can
- * move the shell between the check and the run.
+ * in the fleet; else ''. A relative `cd` alone is not enough, because a parallel call can move the shell between the
+ * check and the run; when it leads to a real agent folder the command is pinned to the shell's directory now.
  */
 function relativeCdFolder(command, projectCommands, cwd, fleetFolders) {
   if (projectCommands.length !== 1 || typeof cwd !== 'string' || !inFleet(cwd)) return '';

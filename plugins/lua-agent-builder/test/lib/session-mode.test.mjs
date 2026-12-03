@@ -425,13 +425,16 @@ describe('sessionCommandDecision in a fleet session: each lua command names its 
     });
 
     test.each([
-      ['lua compile --ci', `${FLEET}/alpha`, two],
       ['lua compile --ci', FLEET, one],
       ['cd ../beta && lua compile --ci', `${FLEET}/alpha`, one],
       ['lua compile --ci', `${FLEET}/beta`, one],
       ['lua compile --ci', `${FLEET}/alpha`, () => []],
     ])('%s (shell in %s, other folders or none) → still blocked', (command, cwd, folders) => {
       expect(sessionCommandDecision(command, SESSION, cwd, folders)?.block).toBe(true);
+    });
+
+    test('LUA-2372: with two agent folders, a bare command from inside one is pinned to it', () => {
+      expect(sessionCommandDecision('lua compile --ci', SESSION, `${FLEET}/alpha`, two)).toMatchObject({ pin: `cd ${FLEET}/alpha && ` });
     });
 
     test('the folders are read only when a bare lua command needs them', () => {
@@ -469,12 +472,11 @@ describe('F36: FLEET_FOLDER_UNPINNED names the exact command, and lua-cli --dir 
     ['timeout 590 lua compile --ci 2>&1 | tail -40', `${FLEET}/revenue-fleet-manager`],
     ['lua apps new pipeline-studio --ci', `${FLEET}/revenue-fleet-manager`],
     ["cp src/index.ts /tmp/i.ts && timeout 580 lua apps new pipeline-studio --ci 2>&1 | tail -30", `${FLEET}/revenue-fleet-manager`],
-  ])('fleet 08 %s → "Run exactly this" with the shell folder, and that command is allowed', (command, cwd) => {
+  ])('fleet 08 %s → LUA-2372: pinned to the shell folder, and the pinned command is allowed as it is', (command, cwd) => {
     const d = sessionCommandDecision(command, SESSION, cwd, two);
-    expect(d?.block).toBe(true);
-    const fix = fixOf(d.reason);
-    expect(fix).toBe(`cd ${cwd} && ${command}`);
-    expect(sessionCommandDecision(fix, SESSION, cwd, two)?.block).toBeFalsy();
+    expect(d?.block).toBeFalsy();
+    expect(d.pin).toBe(`cd ${cwd} && `);
+    expect(sessionCommandDecision(`${d.pin}${command}`, SESSION, cwd, two)?.block).toBeFalsy();
   });
 
   test('from the fleet root it names the real agent folders, and each filled-in command is allowed', () => {
@@ -488,8 +490,9 @@ describe('F36: FLEET_FOLDER_UNPINNED names the exact command, and lua-cli --dir 
   });
 
   test('a multi-line command is suggested in its argv form, so the fence holds', () => {
-    const d = sessionCommandDecision('lua compile --ci\necho `date`', SESSION, `${FLEET}/lead-intake`, two);
-    expect(fixOf(d.reason)).toBe(`cd ${FLEET}/lead-intake && lua compile --ci`);
+    // A folder under the fleet that is not an agent is not pinned (LUA-2372), so it still gets the wording.
+    const d = sessionCommandDecision('lua compile --ci\necho `date`', SESSION, `${FLEET}/notes`, two);
+    expect(fixOf(d.reason)).toBe(`cd ${FLEET}/notes && lua compile --ci`);
   });
 
   test('lua init (fleet 08 seq 51/59) is told to make the new folder first', () => {
@@ -547,7 +550,6 @@ describe('fleet folder guard: every lua command in a chain is checked', () => {
 describe('LUA-2372: folder-free catalog reads pass; a relative cd is told its absolute folder', () => {
   const FLEET = '/workspace/fleet';
   const two = () => ['front-desk', 'kitchen'];
-  const fixOf = (reason) => /Run exactly this: `([^`]+)`/.exec(reason)?.[1];
 
   test.each([
     'lua integrations info hubspot --json',
@@ -559,26 +561,30 @@ describe('LUA-2372: folder-free catalog reads pass; a relative cd is told its ab
     expect(sessionCommandDecision(command, SESSION, `${FLEET}/kitchen`, two)?.block).toBeFalsy();
   });
 
+  test('a catalog read from the fleet root is still blocked (lua-cli needs a project folder)', () => {
+    expect(sessionCommandDecision('lua integrations info hubspot --json', SESSION, FLEET, two)?.block).toBe(true);
+  });
+
+  // 1.20.15: agent-specific commands from inside an agent folder are pinned to it rather than refused.
   test.each([
-    ['lua integrations info hubspot --json', FLEET],
-    ['lua integrations list --json', `${FLEET}/kitchen`],
-    ['lua integrations connect --integration hubspot', `${FLEET}/kitchen`],
-    ['lua integrations info hubspot && lua compile --ci', `${FLEET}/kitchen`],
-    ['lua channels list --ci', `${FLEET}/kitchen`],
-  ])('%s (shell in %s) → still blocked', (command, cwd) => {
-    expect(sessionCommandDecision(command, SESSION, cwd, two)?.block).toBe(true);
+    'lua integrations list --json',
+    'lua integrations connect --integration hubspot',
+    'lua integrations info hubspot && lua compile --ci',
+    'lua channels list --ci',
+  ])('%s (shell in kitchen) → pinned to kitchen', (command) => {
+    const d = sessionCommandDecision(command, SESSION, `${FLEET}/kitchen`, two);
+    expect(d?.block).toBeFalsy();
+    expect(d.pin).toBe(`cd ${FLEET}/kitchen && `);
   });
 
   test.each([
-    ['cd kitchen && lua compile --ci', FLEET, 'kitchen'],
-    ['cd ../kitchen && lua push skill --name menu --ci --force', `${FLEET}/front-desk`, 'kitchen'],
-    ['cd .. && cd kitchen && lua compile --ci 2>&1 | tail -5', `${FLEET}/front-desk`, 'kitchen'],
-  ])('%s (shell in %s) → blocked, and the fix names %s absolutely and is allowed', (command, cwd, folder) => {
+    ['cd kitchen && lua compile --ci', FLEET],
+    ['cd ../kitchen && lua push skill --name menu --ci --force', `${FLEET}/front-desk`],
+    ['cd .. && cd kitchen && lua compile --ci 2>&1 | tail -5', `${FLEET}/front-desk`],
+  ])('%s (shell in %s) → the relative cd starts from the pinned shell folder', (command, cwd) => {
     const d = sessionCommandDecision(command, SESSION, cwd, two);
-    expect(d?.block).toBe(true);
-    const fix = fixOf(d.reason);
-    expect(fix).toMatch(new RegExp(`^cd ${FLEET}/${folder} && lua `));
-    expect(sessionCommandDecision(fix, SESSION, FLEET, two)?.block).toBeFalsy();
+    expect(d?.block).toBeFalsy();
+    expect(d.pin).toBe(`cd ${cwd} && `);
   });
 
   test('a relative cd to a folder that is not an agent keeps the general wording', () => {

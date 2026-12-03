@@ -221,6 +221,30 @@ describe('runHook', () => {
     });
   });
 
+  test('LUA-2372: an allow with updatedInput and context emits the PreToolUse rewrite envelope', async () => {
+    mockStdin({ tool_input: { command: 'lua compile --ci' } });
+    const decide = () => ({ allow: true, reason: 'Pinned.', updatedInput: { command: 'cd /x && lua compile --ci', timeout: 5 }, context: 'note' });
+    await expect(runHook('test-hook', decide, { eventName: 'PreToolUse' })).rejects.toThrow('exit');
+    expect(exitSpy).toHaveBeenCalledWith(0);
+    const payload = stdoutSpy.mock.calls.map((c) => c[0]).find((x) => x.includes('hookSpecificOutput'));
+    expect(JSON.parse(payload)).toEqual({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'allow',
+        permissionDecisionReason: 'Pinned.',
+        updatedInput: { command: 'cd /x && lua compile --ci', timeout: 5 },
+        additionalContext: 'note',
+      },
+    });
+  });
+
+  test('an allow without updatedInput or context keeps the plain envelope', async () => {
+    mockStdin({ tool_input: { command: 'x' } });
+    await expect(runHook('test-hook', () => ({ allow: true }), { eventName: 'PreToolUse' })).rejects.toThrow('exit');
+    const payload = stdoutSpy.mock.calls.map((c) => c[0]).find((x) => x.includes('hookSpecificOutput'));
+    expect(JSON.parse(payload).hookSpecificOutput).toEqual({ hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: 'Approved by test-hook.' });
+  });
+
   test('warn path without eventName falls back to stderr (does not silently drop)', async () => {
     mockStdin({ tool_input: { command: 'risky' } });
     await expect(runHook('test-hook', () => ({ warn: 'be careful' }))).rejects.toThrow('exit');
