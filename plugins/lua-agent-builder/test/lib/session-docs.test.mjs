@@ -175,7 +175,8 @@ describe('session tool references', () => {
     expect(web).toMatch(/Data\.query\('tickets', \{ filter: \{ status: query\.status \}, fields: .*cursor: query\.cursor \}\)/);
     expect(web).toMatch(/cursor: z\.string\(\)\.optional\(\)/);
     expect(web).toMatch(/Never count with `Data\.get\(\.\.\.\)\.pagination\.totalCount`/);
-    expect(web).not.toMatch(/items: \(await Data\.get\('tickets'/);
+    expect(web).not.toMatch(/handler: async \(\{ query \}\) => \(\{ items: \(await Data\.get\('tickets'/);
+    expect(web).toMatch(/cursor: null \}\)\)\./);
     const prim = read('lib/knowledge/primitives.md');
     expect(prim).toMatch(/^Data\.query\(collection, \{ filter\?, fields\?, limit\?, cursor\? \}\)/m);
     expect(prim).toMatch(/^Data\.count\(collection, \{ filter\? \}\)/m);

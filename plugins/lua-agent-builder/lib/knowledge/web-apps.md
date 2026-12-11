@@ -45,7 +45,7 @@ export default defineWebApp({
   routes: {
     'GET /tickets': route({
       query: z.object({ status: z.enum(['open', 'closed']).default('open'), cursor: z.string().optional() }),
-      // ⏳ Data.query is lua-cli 3.75.0+ (below it: (await Data.get('tickets', { status: query.status }, 1, 50)).data, one page).
+      // ⏳ Data.query is lua-cli 3.75.0+ (below it, one page in the same shape: ({ items: (await Data.get('tickets', { status: query.status }, 1, 50)).data, cursor: null })).
       // `status` is declared as an index where tickets are written: Data.create('tickets', t, { index: ['status'] }).
       handler: async ({ query }) =>
         Data.query('tickets', { filter: { status: query.status }, fields: { title: 1, shop: 1, status: 1 }, limit: 50, cursor: query.cursor }),
