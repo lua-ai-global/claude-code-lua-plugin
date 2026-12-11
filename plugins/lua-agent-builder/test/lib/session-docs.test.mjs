@@ -167,4 +167,17 @@ describe('session tool references', () => {
       expect([file, /LUA_DEPLOY_CONFIRMED/.test(section)]).toEqual([file, false]);
     }
   });
+
+  // BAC-4772: built dashboards paged through whole Data collections with Data.get on every view.
+  test('1.20.16: routes read lists with Data.query and numbers with count / countBy, never a Data.get page walk', () => {
+    const web = read('lib/knowledge/web-apps.md');
+    expect(web).toMatch(/\*\*Read lists and numbers without walking the collection\*\*/);
+    expect(web).toMatch(/Data\.query\('tickets', \{ filter: \{ status: query\.status \}, fields: /);
+    expect(web).toMatch(/Never count with `Data\.get\(\.\.\.\)\.pagination\.totalCount`/);
+    expect(web).not.toMatch(/items: \(await Data\.get\('tickets'/);
+    const prim = read('lib/knowledge/primitives.md');
+    expect(prim).toMatch(/^Data\.query\(collection, \{ filter\?, fields\?, limit\?, cursor\? \}\)/m);
+    expect(prim).toMatch(/^Data\.count\(collection, \{ filter\? \}\)/m);
+    expect(prim).toMatch(/^Data\.countBy\(collection, \{ field, filter\? \}\)/m);
+  });
 });

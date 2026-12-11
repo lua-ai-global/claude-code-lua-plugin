@@ -32,8 +32,9 @@ const MAX_PROVED = 500;
 const ROUTE_KEY = /['"`](GET|POST|PUT|PATCH|DELETE) (\/[^'"`\s]*)['"`]\s*:/g;
 const ROUTES_OPEN = /\broutes\s*:\s*\{/g;
 const SHARED_VAR = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:await\s+)?Data\.shared\(\s*['"`]([^'"`]+)['"`]\s*\)/g;
-const SHARED_READ_DIRECT = /\bData\.shared\(\s*['"`]([^'"`]+)['"`]\s*\)\s*\.\s*(?:get|getEntry|search)\(\s*['"`]([^'"`]+)['"`]/g;
-const READ_VERBS = '(?:get|getEntry|search)';
+const SHARED_READ_DIRECT = /\bData\.shared\(\s*['"`]([^'"`]+)['"`]\s*\)\s*\.\s*(?:get|getEntry|search|query)\(\s*['"`]([^'"`]+)['"`]/g;
+/** Reads that answer records. `count` / `countBy` answer numbers, which no preview record can prove, so they are not listed. */
+const READ_VERBS = '(?:get|getEntry|search|query)';
 /** The key a whole-answer record is stored under (a list, or one entry with an id). */
 export const WHOLE = '*';
 /** List keys that say nothing about which collection they hold: a record under them counts for any collection. */

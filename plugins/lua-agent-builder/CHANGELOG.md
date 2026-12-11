@@ -2,6 +2,13 @@
 
 All notable changes to the `lua-agent-builder` plugin. Versions follow the tag `release-prod.yml` cuts from `package.json` (`v<version>`). lua-cli is a TypeScript SDK/CLI; it is unrelated to the Lua programming language.
 
+## 1.20.16
+
+### Fixed
+
+- **Web-app routes read lists with `Data.query` and numbers with `Data.count` / `Data.countBy`, not a `Data.get` page walk** (`lib/knowledge/web-apps.md` §3, `primitives.md` `Data` and `Data.shared`). The route example read `Data.get(...).data` and the Data API list had no `query`, `count` or `countBy`, so built dashboards paged through whole collections on every view, and a route that walks a growing collection ends in `WALL_TIMEOUT`. The example now uses `Data.query` with `fields`, §3 says when to use `query`, `count`, `countBy` or a summary row kept with `Data.increment` (lua-cli 3.75.0+), and the `Data.shared` reader list includes `query`, `count` and `countBy`.
+- **`shared-untested` sees a route that reads a shared collection with `query`** (`lib/shared-read-check.mjs`). It knew only `get`, `getEntry` and `search`, so a page moved to `Data.shared(name).query` would have lost the warning. `count` and `countBy` stay unlisted: they answer numbers, which no preview record can prove.
+
 ## 1.20.15 (LUA-2372)
 
 ### Fixed

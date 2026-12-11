@@ -84,6 +84,17 @@ async function listLeads() { return ns.get('leads', {}); }`;
     expect(sharedReadsIn(text).map((r) => `${r.route} ${r.namespace}/${r.collection}`)).toEqual(['GET /a one/x', 'GET /b two/y', 'GET /c three/z']);
   });
 
+  test('a shared query is a read (1.20.16); count and countBy answer numbers, so they are not', () => {
+    const text = `export default defineWebApp({ routes: {
+  'GET /a': route({ handler: () => Data.shared('crm').query('leads', { fields: { name: 1 } }) }),
+  'GET /b': route({ handler: () => { const s = Data.shared('crm'); return s.query('deals', {}); } }),
+  'GET /c': route({ handler: () => Data.shared('crm').count('leads', {}) }),
+  'GET /d': route({ handler: () => { const s = Data.shared('crm'); return s.countBy('deals', { field: 'stage' }); } }),
+} });`;
+    expect(sharedReadsIn(text).map((r) => `${r.route} ${r.namespace}/${r.collection}`)).toEqual(['GET /a crm/leads', 'GET /b crm/deals']);
+    expect(sharedReadsIn("Data.query('leads', {})")).toEqual([]);
+  });
+
   test('a binding below its helper (hoisted function) still names its namespace', () => {
     expect(sharedReadsIn("function f() { return crm.get('leads'); }\nconst crm = Data.shared('crm');")).toEqual([{ route: null, namespace: 'crm', collection: 'leads', line: 1 }]);
   });
