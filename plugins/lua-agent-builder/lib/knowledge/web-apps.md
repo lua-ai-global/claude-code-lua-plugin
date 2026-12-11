@@ -44,8 +44,11 @@ export default defineWebApp({
   pages: { root: './web', nav: [{ path: '/', label: 'Tickets' }] },
   routes: {
     'GET /tickets': route({
-      query: z.object({ status: z.enum(['open', 'closed']).default('open') }),
-      handler: async ({ query }) => Data.query('tickets', { filter: { status: query.status }, fields: { title: 1, shop: 1, status: 1 }, limit: 50 }),
+      query: z.object({ status: z.enum(['open', 'closed']).default('open'), cursor: z.string().optional() }),
+      // ⏳ Data.query is lua-cli 3.75.0+ (below it: (await Data.get('tickets', { status: query.status }, 1, 50)).data, one page).
+      // `status` is declared as an index where tickets are written: Data.create('tickets', t, { index: ['status'] }).
+      handler: async ({ query }) =>
+        Data.query('tickets', { filter: { status: query.status }, fields: { title: 1, shop: 1, status: 1 }, limit: 50, cursor: query.cursor }),
     }),
     'POST /tickets/:id/close': route({
       params: z.object({ id: z.string() }),
@@ -105,6 +108,7 @@ export default defineWebApp({
   - **A list**: `Data.query(c, { filter, fields: { title: 1, status: 1 }, limit: 50 })` returns `{ items, cursor }` with only the `data` keys the page shows; pass `cursor` back (same `filter`) for the next page, `null` means the end. Rows are plain `{ id, data, createdAt, updatedAt }`, newest first.
   - **A number**: `Data.count(c, { filter })` → `{ count }`, and `Data.countBy(c, { field: 'status', filter? })` → `{ buckets: [{ value, count }], truncated }` (at most 100 values). Both count on the server and return no rows. Never count with `Data.get(...).pagination.totalCount` or by reading every page.
   - **A total over many rows on every page view** (revenue this month, rows per owner): create a summary row once, keep it up to date where the data is written (`Data.increment(c, id, field, by)` is atomic) and read that one row.
+  - The filter shape differs: `Data.get(c, { status: 'open' })` takes the filter bare, `query` / `count` / `countBy` take it as `{ filter: { status: 'open' } }`.
   - Filter on fields you declared as an index where you store the data; an unindexed filter on a big collection fails with 422 `data_query_timeout` (`countBy`: `data_count_by_timeout`, and `data_count_by_too_many_values` when a field has far too many distinct values). `Data.shared(name)` readers have `query`, `count` and `countBy` too.
 - **Deciding workflow approvals / answering input steps from a page** (lua-cli 3.50.0+): in a POST/PUT/PATCH/DELETE route handler call `Workflows.viewer.decideApproval(runId, approvalId, { decision: 'approve' | 'deny', note?, expectedFingerprint?, agentId? })` or `Workflows.viewer.resume(runId, stepId, resumeData, { agentId? })`. It acts as the **signed-in viewer**, never as the agent: the viewer's own agent access, approver / four-eyes / step-up rules and audit apply (`decidedBy` = the viewer), exactly as in the Inbox. `agentId` defaults to the app's own agent (name another for a fleet dashboard; the viewer still needs access to it). Anywhere else (GET routes, tools, jobs) it throws `WorkflowsApiError` `viewer_unavailable`. Step-up or surface-restricted approvals answer `STEP_UP_REQUIRED` / `APPROVAL_SURFACE_DENIED` — tell the user to decide those in the Inbox; other refusals pass through (`NOT_AN_APPROVER`, `FOUR_EYES_REQUIRED`, `APPROVAL_NOT_FOUND`, `PAYLOAD_MISMATCH`). Locally (§5, §6) the route runs as you, with your CLI credentials — a test call really decides the approval. Page code cannot decide on the platform directly; go through a route.
 
