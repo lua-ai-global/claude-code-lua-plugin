@@ -82,7 +82,7 @@ const VALUE_TAKING_FLAGS = [
   '--name', '--agent', '--agent-id', '--type', '--limit', '--page', '--since', '--until', '--user-id', '--channel',
   '--execution-id', '--run-id', '-i', '--workflow-name', '-r', '--status', '--workflow', '--cursor', '--sort',
   '--tag', '--device-name', '--operations', '--group', '--payload', '--command', '--trigger', '--timeout', '--out', '--org',
-  '--integration', '--scope', '--connection-id', '--connection', '--webhook-id', '--template-id', '--skill-name',
+  '--integration', '--scope', '--connection-id', '--connection', '--access', '--tool-off', '--tool-on', '--webhook-id', '--template-id', '--skill-name',
   '--query', '--version-id', '--model', '--reason', '--direction', '--batch-id', '--id', '--file', '--path',
   // F36: lua-cli's global `--dir <agent folder>` (lua-core-services shared-types commands.ts, same change).
   '--dir',
@@ -222,9 +222,17 @@ export const BUILD_SESSION_COMMAND_RULES = Object.freeze([
     class: 'direct_read',
   },
   {
+    // Without a change flag `access` only prints what the agent can do with the connection.
+    id: 'integrations.access_read',
+    path: ['integrations'],
+    verbs: ['access'],
+    when: (argv) => !hasFlag('--access', '--tool-off', '--tool-on')(argv),
+    class: 'direct_read',
+  },
+  {
     id: 'integrations.write',
     path: ['integrations'],
-    verbs: ['connect', 'update', 'disconnect', 'convert'],
+    verbs: ['connect', 'update', 'disconnect', 'convert', 'attach', 'detach', 'access'],
     class: 'approval',
     risk: 'medium',
     note: 'OAuth connect returns a link the user completes in the browser from Desktop.',

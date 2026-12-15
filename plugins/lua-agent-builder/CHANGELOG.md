@@ -2,6 +2,20 @@
 
 All notable changes to the `lua-agent-builder` plugin. Versions follow the tag `release-prod.yml` cuts from `package.json` (`v<version>`). lua-cli is a TypeScript SDK/CLI; it is unrelated to the Lua programming language.
 
+## 1.21.0
+
+### New
+
+- **Connection owners and what an agent can do with a connection** (`lib/knowledge/integrations.md` new § Owners and access, `commands/lua-integrations.md`, `cli-reference.md`, `decision-trees.md`, `primitives.md` `Integrations.passthrough`, `build-session.md` §3). The builder now uses three owners everywhere: User connection, Agent connection and Workspace connection, with the table of which agents each one reaches. It knows the ⏳ lua-cli 3.78.0 commands `lua integrations attach`, `detach`, `access` and `--scope workspace`, checks `lua --version` before using them, and offers `/lua-update` below 3.78.0. Per agent, a connection is Read only or Read and change, and single tools can be switched off: `list_*` and `get_*` tools read, every other tool changes data, and custom MCP servers get tool switches but no Read only. A switched-off tool or Read only also limits raw vendor calls (`passthrough_read_only`, `connection_tool_off`). The CLI's refusal codes are listed with what to tell the user. The decision tree sends "the agent should only read" or "never use this tool" to `access` instead of a wrapper tool.
+- **Permission rules** (`lib/permissions-template.json`): `lua integrations attach`, `detach` and `access` are `ask` rules. `access` asks even without change flags, because an allow glob for the read would also admit `--access full`. In a build session `attach`, `detach` and a changing `access` are approval cards, and `access` without change flags is a read (`lib/session-commands.mjs`, same as the server table).
+- `scripts/lint-knowledge-commands.mjs` knows `attach`, `detach` and `access` as `lua integrations` actions.
+
+### Fixed
+
+- **`lua integrations list --json` works** (`integrations.md`, `/lua-integrations`). The knowledge said `list` ignores `--json` and prints text; lua-cli 3.77.0 prints JSON for every scope (`--scope all --json` is `{ agent, user }`). Only `available` and `mcp list` print text whatever you pass. `/lua-integrations list` now reads JSON.
+- **`--ci` never prompts for the owner**: no `--scope` means `agent`, an agent `connect` needs `--account-label`, and `disconnect --scope user` keeps memories unless `--forget` is passed.
+- "Personal connection" and "re-home" are replaced by User connection and Agent connection; `convert` is described as making an Agent connection the user's own User connection.
+
 ## 1.20.16
 
 ### Fixed
