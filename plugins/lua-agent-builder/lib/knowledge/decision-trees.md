@@ -108,7 +108,9 @@ Is the system in `lua integrations available`?
 │   ├── Single CRUD operation → the auto-provisioned MCP (no code)
 │   ├── Raw endpoint the MCP lacks → Integrations.passthrough inside a tool
 │   ├── React to its events → `lua integrations webhooks create` + LuaWebhook / defineTrigger / Workflows.start
-│   └── Derived computation → custom LuaTool composing MCP / passthrough results
+│   ├── Derived computation → custom LuaTool composing MCP / passthrough results
+│   ├── Who owns it → one agent: Agent connection · a person's private agents: User connection · many agents: Workspace connection + `attach` (⏳ 3.78.0)
+│   └── Agent should only read, or never use one tool → `lua integrations access` Read only / `--tool-off` (⏳ 3.78.0), not a wrapper tool
 └── No → LuaTool / LuaWebhook with fetch() + env(); consider LuaMCPServer if the vendor ships an MCP server
 ```
 
@@ -132,7 +134,7 @@ Anti-patterns:
 
 1. **Persona first.** `lua init`, then refine `persona` in `src/index.ts` until chat feels right (`lua chat --ci -e sandbox -m "…" -t`).
 2. **One tool at a time.** `lua compile`, `lua test skill --name <tool_name> --input '{<the tool's own fields>}'` (`--name` is the TOOL, the skill is auto-resolved; there is no `"tool"` envelope), then a sandbox chat.
-3. **Integrations.** OAuth is interactive — connect in a terminal, then `lua integrations mcp list`; discover the MCP's tools before writing any custom ones.
+3. **Integrations.** OAuth is interactive — connect in a terminal, then `lua integrations mcp list`; discover the MCP's tools before writing any custom ones. Choose the owner first, and give the agent only the access it needs (integrations.md § Owners and access).
 4. **Webhooks / triggers** after the read path works (they usually mutate what tools read).
 5. **Jobs.** Cron feedback is slow; add them once the rest is stable. Test with `lua test job --name <n>`.
 6. **Workflows.** Compile → `lua test workflow --name <n> --input @in.json --step-output … --approve …` (offline, both predicate branches) → `lua push workflow` → `lua workflows deploy <n> -v latest` → `lua workflows start … --follow`.

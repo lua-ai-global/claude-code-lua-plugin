@@ -1,4 +1,4 @@
-# Integrations reference (lua-cli 3.33.0)
+# Integrations reference (lua-cli 3.33.0; ⏳ 3.78.0 owners and access)
 
 Lua agents connect to external systems through **four layers**, in order of preference:
 
@@ -7,7 +7,7 @@ Lua agents connect to external systems through **four layers**, in order of pref
 3. **Integration event subscriptions** — `lua integrations webhooks …` (alias `lua integrations triggers …`) fire when state changes in the external system and wake the agent.
 4. **Custom HTTP** — only when none of the above fit: a `LuaTool`/`LuaWebhook` with `fetch()` and secrets from `env()`.
 
-Command shapes below are verified against `command-definitions.ts` (lua-cli 3.33.0). The live integration catalog is server-side: `lua integrations available --ci --json` is the truth for what exists.
+Command shapes below are verified against `command-definitions.ts` (lua-cli 3.33.0). The live integration catalog is server-side: `lua integrations available --ci` is the truth for what exists.
 
 ---
 
@@ -15,30 +15,77 @@ Command shapes below are verified against `command-definitions.ts` (lua-cli 3.33
 
 ```bash
 lua integrations available                                           # catalog (250+ connectors grouped by category; text)
-lua integrations list [--scope agent|user|all]                       # this agent's / your personal connections (text)
+lua integrations list [--scope agent|user|all] [--json]              # connections with owner, MCP state (⏳ 3.78.0: also access level, tools off)
 lua integrations info <integration-type> [--json]                    # one connector: auth methods, OAuth scopes, token fields, events
 lua integrations connect --integration <type> [--auth-method oauth|token] [--scopes all|a,b] [--scope agent|user]
                          [--account-label <l>] [--hide-sensitive true|false] [--triggers ev1,ev2,…]
                          # ALWAYS a browser round-trip: opens the Unified.to authorisation page (token credentials are typed
                          # there too) and waits ≤ 5 min on a local callback server — the user's own terminal, never the plugin
 lua integrations update --connection-id <id> [--scopes all] [--scope user]   # re-authorise one connection in place (browser again)
-lua integrations convert --connection-id <id> --force                # re-home an agent connection to yourself (y/N without --force)
-lua integrations disconnect --connection-id <id> [--scope user]      # no prompt
+lua integrations convert --connection-id <id> --force                # make this Agent connection your own User connection (y/N without --force)
+lua integrations disconnect --connection-id <id> [--scope user [--forget]]   # no prompt under --ci (memories kept unless --forget)
 lua integrations mcp list | activate --connection <id> | deactivate --connection <id>
 lua integrations webhooks list [--json] | events (--integration <type> | --connection <id>) [--json]
                          | create --connection <id> --object <type> --event created|updated|deleted --hook-url <url> [--interval <minutes>]
                          | delete --webhook-id <id> | pause --webhook-id <id> [--reason <t>] | resume --webhook-id <id>
                          | pause --connection-id <id> | resume --connection-id <id>       # all triggers of a connection
+# ⏳ lua-cli 3.78.0 (§ Owners and access):
+lua integrations list --scope workspace|all [--json]
+lua integrations connect --scope workspace …                         # workspace admins only
+lua integrations attach --connection-id <id>                         # turn a connection on for this agent
+lua integrations detach --connection-id <id>                         # turn it off for this agent; the account stays connected
+lua integrations access --connection-id <id> [--json]                # what this agent can do with it
+lua integrations access --connection-id <id> [--access read|full] [--tool-off a,b] [--tool-on c] [--json]
+lua integrations disconnect --connection-id <id> --scope workspace   # workspace admins only; every agent loses it
 ```
 
-- ⚠ `--json` is honoured only by `info`, `webhooks list` and `webhooks events` (`src/commands/integrations.ts`); `available`, `list` and `mcp list` accept the flag and print text anyway.
+- `--json` works on `list` (every scope; `--scope all --json` prints `{ agent, user }`, ⏳ 3.78.0 adds `workspace`), `info`, `webhooks list` and `webhooks events`. `available` and `mcp list` print text whatever you pass. JSON keys never change between versions; new ones are only added.
+- Under `--ci` the CLI never prompts for the owner: no `--scope` means `agent` (⏳ 3.78.0 prints one stderr line saying so). An agent-owned `connect` under `--ci` needs `--account-label` and stops with exit 2 before the browser opens without it.
 - `webhooks create` is non-interactive **only when `--connection`, `--object`, `--event` and `--hook-url` are all given** (`src/commands/integrations.ts` ~2959-2984: without `--hook-url` it prompts "Where should events be sent?" → exit 1 under `--ci`); `--interval` applies to an event `webhooks events` marks `virtual` (polling; ~3028-3042): on lua-cli 3.33.0–3.43.x it is required and must be one of `60 120 240 480 720 1440 2880`; ⏳ from 3.44.0 it takes any whole number of minutes from 1 to 2880 and defaults to 1. There is **no `--hook-url` default** — the prompt's "Wake up my Lua agent" choice resolves to `AGENT_WEBHOOK_URL` = `<LUA_API_URL>/webhook/unifiedto/data`, i.e. `https://api.heylua.ai/webhook/unifiedto/data` by default — pass that explicitly to wake the agent. Without `--connection` it prompts (exit 1 under `--ci`). `disconnect`, `webhooks delete|pause|resume`, `mcp activate|deactivate` never prompt. Slash: `/lua-integrations`.
 - ⚠ **Ignore the post-connect hint.** A successful `connect` ends with `⚡ Triggers: none (add later with: lua triggers create --connection <id>)` (`integrations.ts` ~1459). That command is a tombstone: `lua triggers` treats `--connection` as a moved flag, prints "Integration triggers now live at `lua integrations webhooks <action>`" and returns exit 0 without creating anything (`src/commands/triggers.ts` ~76-86). The working follow-up is `lua integrations webhooks create --connection <id> --object <object> --event <event> --hook-url https://api.heylua.ai/webhook/unifiedto/data [--interval <min>]`.
 
-- `--scope user` makes a **personal** connection usable by every private agent you own (publishing the agent removes its access). Triggers, account labels and `--hide-sensitive` are agent-scoped only. ⏳ lua-cli 3.44.0 flips the `--hide-sensitive` default from `true` to **`false`** — pass `--hide-sensitive true` explicitly whenever the MCP tools should not see sensitive fields.
+- Triggers, account labels and `--hide-sensitive` exist on Agent connections only. ⏳ lua-cli 3.44.0 flips the `--hide-sensitive` default from `true` to **`false`**: pass `--hide-sensitive true` explicitly whenever the MCP tools should not see sensitive fields.
 - Multiple accounts of one integration are supported; use `--connection-id` to target one.
 - **`lua triggers` is NOT for integrations any more.** Since 3.18 `lua triggers <list|create|logs|activate|deactivate|rotate-token|delete>` manages *platform* triggers (paste-anywhere URLs and `defineTrigger` records). Passing the old integration flags (`--webhook-id`, `--connection-id`) to it only prints a redirect. Integration subscriptions are `lua integrations webhooks …`.
 - Don't confuse either with `lua webhooks subscribe --webhook-name x --event message.delivered`, which subscribes one of **your** `LuaWebhook` primitives to *platform* events (delivery receipts etc.).
+
+---
+
+## Owners and access (⏳ lua-cli 3.78.0)
+
+**⏳ The commands in this section need lua-cli 3.78.0 or later.** Run `lua --version` first. Below 3.78.0 `attach`, `detach`, `access` and `connect --scope workspace` exit 2, and `list --scope workspace` lists the agent's connections instead: offer `/lua-update`, or tell the user to change it on the agent's page in Workspace. Words: always **User connection**, **Agent connection**, **Workspace connection**; never "personal".
+
+| Owner | Who creates it | Which agents can use it |
+|---|---|---|
+| User connection (`--scope user`) | a person | only that person's own private agents, and only when that person uses the agent |
+| Agent connection (`--scope agent`, the default) | anyone who can change the agent's integrations | that one agent, for everyone who can use it |
+| Workspace connection (`--scope workspace`) | a workspace admin | any agent it is turned on for (`attach`) |
+
+Publishing a private agent removes its User connections. `attach` / `detach` turn a connection on or off for this agent; `detach` keeps the account connected. `convert` makes an Agent connection the caller's User connection.
+
+**What one agent can do with one connection** (set per agent: the same connection can be Read only on one agent and Read and change on another):
+- Access: `--access read` (**Read only**) or `--access full` (**Read and change**).
+- Single tools: `--tool-off a,b` / `--tool-on c` edit the agent's current off list. An unknown name on `--tool-off` is refused with the valid names, the same name in both flags is refused, and names are exact (no `*`).
+- `list_*` and `get_*` tools read; every other tool changes data. Custom MCP servers do not say which tools only read, so they have tool switches and no Read only.
+- `access --connection-id <id> --json` without change flags prints `{ connectionId, agentId, access, toolsOff, canSetAccess, tools: [{ name, description?, kind?: 'read'|'change', on }], rawCalls?: 'all'|'reads'|'none' }`; after a change it prints `{ connectionId, agentId, access, toolsOff }`. `list --json` rows gain `access` and `toolsOffCount`.
+- Raw vendor calls (`Integrations.passthrough` and the model's `<type>_passthrough` tool): Read only, or any change tool off, leaves GET and HEAD only; any read tool off refuses every raw call. A GraphQL POST counts as a change.
+- Tightening (Read only, a tool off) is open to anyone who may change the agent's integrations. Letting the agent do more (Read and change, a tool back on) needs a person signed in with their own account, and on a User connection its owner.
+
+Refusals the CLI explains (`code` in the JSON error):
+
+| code | status | meaning |
+|---|---|---|
+| `connection_access_loosen_requires_person` | 403 | only a person can let an agent do more; sign in with your own account |
+| `connection_access_loosen_requires_owner` | 403 | only the owner of this User connection can let an agent do more with it |
+| `connection_read_only_unavailable` | 400 | no Read only for this connection; switch off single tools instead |
+| `connection_full_grant_unknown` | 409 | reconnect the account first (`update`), then change access |
+| `connection_access_not_applied` | 503 | not applied; the agent keeps the stricter setting; try again. As a 409 it means: reconnect first |
+| `connection_tools_unavailable` | 503 | the tool list could not be loaded; try again |
+| `connection_access_invalid` | 400 | a malformed request, a `*` in a tool name, or a connection with no tools |
+
+A new Workspace connection can be attached only after a workspace admin turns on its access for agents on the Tools page in Workspace; no CLI command does that. `detach` needs the integrations manage permission (an admin of the agent); `attach` and `access` need only write.
+
+In a build session `access` without change flags runs directly; `attach`, `detach` and `access` with a change flag are approval cards; `--scope workspace` connect and disconnect are refused, the workspace admin does them on the Tools page (build-session.md §3).
 
 ---
 
@@ -52,6 +99,7 @@ The agent needs to do X with an external system.
 ├── X is "react when Y happens in the SaaS"?              → lua integrations webhooks create (one event) + a LuaWebhook / defineTrigger
 │                                                            that tells the agent what to do, or Workflows.start for a multi-step reaction
 ├── X needs the provider's raw API (a diff, an endpoint the MCP lacks)? → Integrations.passthrough(<type>, { method, path, … }) inside a tool
+├── The agent must only read, or must never use one tool?  → ⏳ `lua integrations access --access read` / `--tool-off <name>`, not a wrapper tool
 ├── X is a derived computation (best slot, dedupe, summarise)? → a custom LuaTool that composes MCP data / passthrough calls
 ├── X is cross-integration (calendar + Slack)?            → a LuaWebhook or workflow that orchestrates both
 └── X is not in the catalog (internal API)?               → custom LuaTool / LuaWebhook with fetch() + env('API_KEY')
@@ -78,7 +126,7 @@ const diff = await Integrations.passthrough('github', { method: 'GET', path: 're
 if (diff.status !== 200) throw new Error(`github ${diff.status}`);   // provider errors come back in `status`, not thrown
 await Integrations.passthrough('github', { method: 'POST', path: 'repos/acme/app/pulls/42/reviews', data: { event: 'APPROVE' } });
 ```
-The agent's own connection for that integration type is used; credentials never reach your code. Workflows declare connections by key (`connections: [{ key: 'github', integrationType: 'github' }]`) and Job-tier coding turns mount them via `toolScope.connectionIds` — see workflows.md.
+A connection of that integration type that is on for the agent is used; credentials never reach your code. Read only or a switched-off tool can refuse the call (403 `passthrough_read_only` / `connection_tool_off`, § Owners and access). Workflows declare connections by key (`connections: [{ key: 'github', integrationType: 'github' }]`) and Job-tier coding turns mount them via `toolScope.connectionIds` — see workflows.md.
 
 ---
 

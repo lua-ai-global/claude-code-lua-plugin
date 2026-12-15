@@ -59,7 +59,9 @@ function setSub(parent, set) {
 // text exhaustively (too brittle). Update when commands gain/lose actions.
 setSub('auth',         ['configure', 'logout', 'key', 'sessions']);
 setSub('chat',         ['clear']);
-setSub('integrations', ['connect', 'update', 'list', 'available', 'info', 'disconnect', 'convert', 'webhooks', 'triggers', 'mcp']);
+// lua-cli 3.78.0 adds `attach`, `detach` and `access` (connection owners and per-agent access).
+setSub('integrations', ['connect', 'update', 'list', 'available', 'info', 'disconnect', 'convert', 'webhooks', 'triggers', 'mcp',
+                        'attach', 'detach', 'access']);
 // `lua channels` has only `list` for non-interactive use; creation is
 // interactive and has no subcommand name.
 setSub('channels',     ['list']);
