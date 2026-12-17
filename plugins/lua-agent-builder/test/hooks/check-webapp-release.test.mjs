@@ -130,10 +130,10 @@ describe('shared reads no test showed (1.20.14, LUA-2497)', () => {
       expect(release.block).toBeUndefined();
       const record = join(dir, '.cache', 'lua-agent-builder', 'shared-reads-bs_count-1.json');
       mkdirSync(dirname(record), { recursive: true });
-      // A record proof of the same route does not clear the count read; a count proof does.
-      writeFileSync(record, JSON.stringify({ sessionId: 'bs_count-1', proved: [{ app: 'dashboard', route: 'GET /stats/new-leads', keys: ['*'] }] }));
+      // Records of another collection on the route do not clear the count read; a count proof does.
+      writeFileSync(record, JSON.stringify({ sessionId: 'bs_count-1', proved: [{ app: 'dashboard', route: 'GET /stats/new-leads', keys: ['escalations'] }] }));
       expect(decide({ tool_name: RELEASE, cwd: dir }, env, () => [], () => [dir], shared).warn).toContain('[shared-count-untested]');
-      writeFileSync(record, JSON.stringify({ sessionId: 'bs_count-1', proved: [{ app: 'dashboard', route: 'GET /stats/new-leads', kind: 'count', keys: ['*'] }] }));
+      writeFileSync(record, JSON.stringify({ sessionId: 'bs_count-1', proved: [], provedCounts: [{ app: 'dashboard', route: 'GET /stats/new-leads', keys: ['*'] }] }));
       expect(decide({ tool_name: RELEASE, cwd: dir }, env, () => [], () => [dir], shared)).toBeNull();
     } finally {
       rmSync(dir, { recursive: true, force: true });

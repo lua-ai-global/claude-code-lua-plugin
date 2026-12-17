@@ -1,7 +1,7 @@
 // 1.20.14 (LUA-2497) — a page that reads a shared collection no test wrote to is "not tested".
 
 import { describe, expect, test, beforeEach, afterEach } from '@jest/globals';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, statSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -394,7 +394,7 @@ describe('count reads (1.21.1)', () => {
       'shared-untested `GET /leads` of app "dashboard" leads',
     ]);
     expect(findings[0]).toMatchObject({ file: join('owner', 'src', 'apps', 'dashboard', 'app.ts'), line: 9 });
-    expect(findings[0].message).toContain('no preview_webapp call of that route answered a "leads" count above 0 this session');
+    expect(findings[0].message).toContain('no preview_webapp call of that route answered a "leads" count above 0 or showed a "leads" record this session');
     expect(findings[0].message).toContain('Its tile will show 0 until a test chat writes a "leads" row');
   });
 
@@ -426,10 +426,15 @@ describe('count reads (1.21.1)', () => {
     expect(untested(proveAll(path))).not.toContain('shared-count-untested `GET /stats/pipeline` of app "dashboard" deals');
   });
 
-  test('a record entry does not clear a count read, and a count entry does not clear a record read', () => {
-    const recordOnly = [{ app: 'dashboard', route: 'GET /leads', keys: ['leads'] }];
-    expect(untested(recordOnly)).toContain('shared-count-untested `GET /leads` of app "dashboard" leads');
-    expect(untested(recordOnly)).not.toContain('shared-untested `GET /leads` of app "dashboard" leads');
+  test('records shown clear the count of that collection on the route; a count entry never clears a record read', () => {
+    const path = recordPath('bs_c', home);
+    recordPreviewCall(preview('GET /leads', { leads: [{ id: 'l1', name: 'Pavel Novak', state: 'new' }], total: 3 }), 'bs_c', path, at);
+    // The count under `total` names no collection: it is the record proof that clears the count of leads.
+    expect(proveAll(path).map((p) => `${p.kind ?? 'record'} ${p.keys.join(',')}`)).toEqual(['record leads', 'count total']);
+    expect(untested(proveAll(path)).filter((l) => l.includes('GET /leads`'))).toEqual([]);
+    // Records of another collection do not clear the count of leads.
+    const escalations = [{ app: 'dashboard', route: 'GET /leads', keys: ['escalations'] }];
+    expect(untested(escalations)).toContain('shared-count-untested `GET /leads` of app "dashboard" leads');
     const countOnly = [{ app: 'dashboard', route: 'GET /leads', kind: 'count', keys: ['leads'] }];
     expect(untested(countOnly)).toContain('shared-untested `GET /leads` of app "dashboard" leads');
     expect(untested(countOnly)).not.toContain('shared-count-untested `GET /leads` of app "dashboard" leads');
@@ -459,28 +464,43 @@ describe('count reads (1.21.1)', () => {
     expect(checkSharedReads(dir, [{ app: 'dashboard', route: 'GET /home', kind: 'count', keys: ['escalations'] }], reads)).toHaveLength(1);
     expect(checkSharedReads(dir, [{ app: 'dashboard', route: 'POST /home', kind: 'count', keys: ['leads'] }], reads)).toHaveLength(1);
     expect(checkSharedReads(dir, [], reads)[0].message).toContain('A helper of app "dashboard" counts the shared collection "leads"');
+    expect(checkSharedReads(dir, [], reads)[0].message).toContain('if no GET page uses it (a POST-only path), list it as empty by design or not a tile');
+    expect(checkSharedReads(dir, [{ app: 'dashboard', route: 'GET /home', keys: ['leads'] }], reads)).toEqual([]);
   });
 
-  test('a 1.21.0 store file (record entries only) still loads; count entries load beside them; unknown kinds are dropped', () => {
+  test('a 1.21.0 store file still loads; count proofs live in their own provedCounts list on disk', () => {
     const path = recordPath('bs_c', home);
     mkdirSync(join(home, '.cache', 'lua-agent-builder'), { recursive: true });
     const old = { app: 'leads', route: 'GET /leads', keys: ['leads'], at: '2026-12-01T10:00:00.000Z' };
     writeFileSync(path, JSON.stringify({ sessionId: 'bs_c', proved: [old] }));
     expect(readRecord('bs_c', path).proved).toEqual([old]);
-    const count = { app: 'dashboard', route: 'GET /stats/new-leads', kind: 'count', keys: ['*', 7], at: '2026-12-18T09:00:00.000Z' };
-    const keyless = { app: 'dashboard', route: 'GET /stats/old', kind: 'count' };
-    writeFileSync(path, JSON.stringify({ sessionId: 'bs_c', proved: [old, count, keyless, { app: 'x', route: 'GET /y', kind: 'sum' }, { app: 'x', kind: 'count' }] }));
-    expect(readRecord('bs_c', path).proved).toEqual([old, { ...count, keys: ['*'] }, { ...keyless, keys: [] }]);
-    // A new count proof is added without dropping the old record proof.
-    writeFileSync(path, JSON.stringify({ sessionId: 'bs_c', proved: [old, count] }));
+    const count = { app: 'dashboard', route: 'GET /stats/new-leads', keys: ['*', 7], at: '2026-12-18T09:00:00.000Z' };
+    const bad = [{ app: 'x', route: 'GET /y' }, { app: 'x', keys: [] }, { app: 'x', route: 'GET /y', kind: 'count', keys: ['*'] }];
+    writeFileSync(path, JSON.stringify({ sessionId: 'bs_c', proved: [old, ...bad], provedCounts: [count, ...bad] }));
+    expect(readRecord('bs_c', path).proved).toEqual([old, { ...count, keys: ['*'], kind: 'count' }]);
+    // A new count proof is added without dropping the old record proof, and lands in provedCounts only.
+    writeFileSync(path, JSON.stringify({ sessionId: 'bs_c', proved: [old], provedCounts: [count] }));
     recordPreviewCall(preview('GET /stats/pipeline', { buckets: [{ value: 'offer', count: 1 }] }), 'bs_c', path, at);
-    // (A countBy answer's bucket rows also read as records under the key `buckets`, as before 1.21.1; that key names no collection.)
     expect(readRecord('bs_c', path).proved.map((p) => `${p.route} ${p.kind ?? 'record'} ${p.keys.join(',')}`)).toEqual([
       'GET /leads record leads',
       'GET /stats/new-leads count *',
-      'GET /stats/pipeline record buckets',
       'GET /stats/pipeline count *',
     ]);
+    // What a 1.21.0 reader sees: only `proved`, which holds record proofs only (bucket rows are not records).
+    const disk = JSON.parse(readFileSync(path, 'utf8'));
+    expect(disk.proved).toEqual([old]);
+    expect(disk.provedCounts.map((p) => p.route)).toEqual(['GET /stats/new-leads', 'GET /stats/pipeline']);
+    expect(disk.provedCounts.every((p) => p.kind === undefined)).toBe(true);
+  });
+
+  test('a count under a generic key names no collection; wrapped and bare buckets need a count above 0', () => {
+    expect(countKeys({ data: { count: 3 } })).toEqual([]);
+    expect(countKeys({ items: [{ value: 'new', count: 2 }] })).toEqual([]);
+    expect(countKeys({ data: { leads: { count: 3 } } })).toEqual(['leads']);
+    expect(countKeys({ buckets: [{ value: 'a', count: 0 }] })).toEqual([]);
+    expect(countKeys({ buckets: [{ id: 'x', count: 2 }] })).toEqual([]);
+    expect(countKeys({ leads: { buckets: [{ value: 'a', count: 1 }] } })).toEqual(['leads']);
+    expect(recordKeys([{ value: 'new', count: 2 }])).toEqual([]);
   });
 
   describe('a count proves only the collection it sits under', () => {
@@ -507,7 +527,7 @@ export default defineWebApp({
 
     test('(b) a record list whose items carry a numeric count proves no count read', () => {
       const path = recordPath('bs_c', home);
-      recordPreviewCall(preview('GET /dashboard', { escalations: [{ id: 'e1', count: 2 }], leads: { count: 0 } }), 'bs_c', path, at);
+      recordPreviewCall(preview('GET /dashboard', { cases: [{ id: 'c1', title: 'Boiler fault', count: 2 }], leads: { count: 0 } }), 'bs_c', path, at);
       expect(proveAll(path).filter((p) => p.kind === 'count')).toEqual([]);
       expect(tiles(path)).toEqual([
         'shared-count-untested `GET /dashboard` of app "dashboard" leads',
@@ -527,7 +547,7 @@ export default defineWebApp({
       expect(tiles(path)).toEqual([]);
     });
 
-    test('a bare bucket list proves the route as a whole, or the collection its key names; a record list or all-zero buckets prove nothing', () => {
+    test('a bare bucket list proves the route as a whole, or the collection its key names; a record list under another key or all-zero buckets prove nothing', () => {
       const stages = [{ value: 'new', count: 2 }, { value: 'viewing', count: 1 }];
       const whole = recordPath('bs_w', home);
       recordPreviewCall(preview('GET /dashboard', stages), 'bs_w', whole, at);
@@ -538,7 +558,7 @@ export default defineWebApp({
         'shared-count-untested `GET /dashboard` of app "dashboard" escalations',
       ]);
       const records = recordPath('bs_r', home);
-      recordPreviewCall(preview('GET /dashboard', [{ id: 'l1', name: 'Pavel Novak', count: 2 }]), 'bs_r', records, at);
+      recordPreviewCall(preview('GET /dashboard', { cases: [{ id: 'c1', title: 'Boiler fault', count: 2 }] }), 'bs_r', records, at);
       recordPreviewCall(preview('GET /dashboard', [{ value: 'new', count: 0 }]), 'bs_r', records, at);
       expect(readRecord('bs_r', records).proved.filter((p) => p.kind === 'count')).toEqual([]);
       expect(untested(readRecord('bs_r', records).proved).filter((l) => l.includes('GET /dashboard'))).toHaveLength(2);

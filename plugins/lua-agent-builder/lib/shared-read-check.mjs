@@ -199,7 +199,8 @@ export function recordKeys(value) {
   const visit = (v, key, depth) => {
     if (depth > 3 || v === null || typeof v !== 'object') return;
     if (Array.isArray(v)) {
-      if (v.some(isRecord)) keys.add(key);
+      // countBy bucket rows (`[{ value, count }]`) are counts, not records (1.21.1).
+      if (!isBucketList(v) && v.some(isRecord)) keys.add(key);
       return;
     }
     if (v.sample === true) return;
@@ -264,6 +265,9 @@ const isBucketList = (list) =>
     return own.length === 2 && own.includes('value') && own.includes('count');
   });
 
+/** A bucket list (wrapped in `{ buckets }` or bare) proves a count only when one bucket counts above 0. */
+const isPositiveBuckets = (list) => isBucketList(list) && list.some((b) => b.count > 0);
+
 /**
  * The keys a parsed answer holds a positive count under, at most three levels down, matched later with keyShows like
  * record keys: `*` for a whole answer that is one count (`{ count: 3 }`, `{ buckets: [ … ] }`), the key above a
@@ -284,11 +288,13 @@ export function countKeys(value) {
       return;
     }
     if (Array.isArray(v)) {
-      if (key !== 'buckets' && isBucketList(v) && v.some((b) => b.count > 0)) keys.add(key);
+      if (key !== 'buckets' && isPositiveBuckets(v) && (key === WHOLE || !GENERIC_KEYS.has(key.toLowerCase()))) keys.add(key);
       return;
     }
     if (v === null || typeof v !== 'object' || v.sample === true) return;
-    if ((typeof v.count === 'number' && v.count > 0) || (Array.isArray(v.buckets) && v.buckets.length > 0)) keys.add(key);
+    const counted = (typeof v.count === 'number' && v.count > 0) || (Array.isArray(v.buckets) && isPositiveBuckets(v.buckets));
+    // Under a generic key (`{ data: { count: 3 } }`) the collection is unknown: nothing is stored, except at the top.
+    if (counted && (key === WHOLE || !GENERIC_KEYS.has(key.toLowerCase()))) keys.add(key);
     for (const [k, child] of Object.entries(v)) visit(child, k, depth + 1);
   };
   visit(value, WHOLE, 0);
@@ -328,23 +334,21 @@ export function recordPath(sessionId, home = homedir()) {
 }
 
 /**
- * The session's stored proofs: record entries `{app, route, keys, at}` (no `kind`: the only shape before 1.21.1) and
- * count entries `{app, route, kind: 'count', keys, at}` (a count entry without `keys` loads with none, so it proves
- * nothing). Anything else is dropped.
+ * The session's stored proofs, as one list: record entries `{app, route, keys, at}` and count entries
+ * `{app, route, kind: 'count', keys, at}`. On disk, records sit in `proved` (the only list before 1.21.1) and counts in
+ * their own `provedCounts` list, so a 1.21.0 reader of a newer file never takes a count proof for a record proof.
+ * Entries without an app, a route or keys are dropped.
  * @returns {{sessionId: string, proved: Array<{app: string, route: string, keys: string[], kind?: 'count', at?: string}>}}
  */
 export function readRecord(sessionId, path = recordPath(sessionId)) {
   try {
     const doc = JSON.parse(readFileSync(path, 'utf8'));
     if (doc?.sessionId === sessionId && Array.isArray(doc.proved)) {
-      const proved = [];
-      for (const p of doc.proved) {
-        if (typeof p?.app !== 'string' || typeof p?.route !== 'string') continue;
-        const keys = Array.isArray(p.keys) ? p.keys.filter((k) => typeof k === 'string') : null;
-        if (p.kind === COUNT) proved.push({ ...p, keys: keys ?? [] });
-        else if (p.kind === undefined && keys) proved.push({ ...p, keys });
-      }
-      return { sessionId, proved };
+      const load = (list, extra) =>
+        (Array.isArray(list) ? list : [])
+          .filter((p) => typeof p?.app === 'string' && typeof p?.route === 'string' && Array.isArray(p?.keys) && p.kind === undefined)
+          .map((p) => ({ ...p, keys: p.keys.filter((k) => typeof k === 'string'), ...extra }));
+      return { sessionId, proved: [...load(doc.proved, {}), ...load(doc.provedCounts, { kind: COUNT })] };
     }
   } catch {
     /* none yet, or unreadable: nothing is proved */
@@ -352,10 +356,16 @@ export function readRecord(sessionId, path = recordPath(sessionId)) {
   return { sessionId, proved: [] };
 }
 
-function writeRecord(record, path) {
+/** Writes the proofs, records in `proved` and counts (without their `kind`) in `provedCounts`, at most MAX_PROVED each. */
+function writeRecord({ sessionId, proved }, path) {
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmp, JSON.stringify(record), { mode: 0o600 });
+  const doc = {
+    sessionId,
+    proved: proved.filter((p) => p.kind === undefined).slice(-MAX_PROVED),
+    provedCounts: proved.filter((p) => p.kind === COUNT).map(({ kind: _kind, ...p }) => p).slice(-MAX_PROVED),
+  };
+  writeFileSync(tmp, JSON.stringify(doc), { mode: 0o600 });
   renameSync(tmp, path);
 }
 
@@ -413,7 +423,7 @@ export function recordPreviewCall(input, sessionId, path = sessionId ? recordPat
   for (let attempt = 0; attempt < 3; attempt++) {
     const proved = readRecord(sessionId, path).proved.filter((p) => !entries.some((e) => same(p, e)));
     proved.push(...entries);
-    writeRecord({ sessionId, proved: proved.slice(-MAX_PROVED) }, path);
+    writeRecord({ sessionId, proved }, path);
     const stored = readRecord(sessionId, path).proved;
     if (entries.every((e) => stored.some((p) => same(p, e)))) break;
   }
@@ -422,7 +432,8 @@ export function recordPreviewCall(input, sessionId, path = sessionId ? recordPat
 
 /**
  * Findings for the shared reads no recorded call proved. A record read needs a record entry that shows its collection;
- * a count read needs a count entry of its route (of any GET route of the app, for a helper's count) that shows it.
+ * a count read needs a count entry or a record entry of its route (of any GET route of the app, for a helper's count)
+ * that shows it: records shown mean the collection is not empty. A count entry never clears a record read.
  * @param {string} cwd
  * @param {Array<{app: string, route: string, keys?: string[], kind?: 'count'}>} proved
  * @param {(cwd: string) => ReturnType<typeof sharedPageReads>} [reads]
@@ -433,7 +444,7 @@ export function checkSharedReads(cwd, proved, reads = sharedPageReads) {
   for (const r of reads(cwd)) {
     const counts = r.kind === COUNT;
     const shows = (p) =>
-      p.app === r.app && (counts ? p.kind === COUNT : p.kind === undefined) && Array.isArray(p.keys) && p.keys.some((k) => keyShows(k, r.collection));
+      p.app === r.app && (counts || p.kind === undefined) && Array.isArray(p.keys) && p.keys.some((k) => keyShows(k, r.collection));
     const sameRoute = (p) => (r.route === null ? /^\s*(?:GET\s+)?\//i.test(p.route) : routeMatches(r.route, p.route));
     if (proved.some((p) => shows(p) && sameRoute(p))) continue;
     const where = r.route ? `\`${r.route}\` of app "${r.app}"` : `A helper of app "${r.app}"`;
@@ -443,7 +454,7 @@ export function checkSharedReads(cwd, proved, reads = sharedPageReads) {
         rule: 'shared-count-untested',
         file: r.file,
         line: r.line,
-        message: `${where} counts the shared collection "${r.collection}" (Data.shared('${r.namespace}')), and no preview_webapp call of ${which} answered a "${r.collection}" count above 0 this session. Its tile will show 0 until a test chat writes a "${r.collection}" row and a preview of ${which} shows a count above 0, either as the whole answer (\`{ count }\`, \`{ buckets }\` or the bare bucket list \`[{ value, count }]\`) or under a key naming the collection (\`{ ${r.collection}: { count: 3 } }\`, \`{ ${r.collection}: 3 }\` or \`{ ${r.collection}: [{ value, count }] }\`).`,
+        message: `${where} counts the shared collection "${r.collection}" (Data.shared('${r.namespace}')), and no preview_webapp call of ${which} answered a "${r.collection}" count above 0 or showed a "${r.collection}" record this session. Its tile will show 0 until a test chat writes a "${r.collection}" row and a preview of ${which} shows a count above 0, either as the whole answer (\`{ count }\`, \`{ buckets }\` or the bare bucket list \`[{ value, count }]\`) or under a key naming the collection (\`{ ${r.collection}: { count: 3 } }\`, \`{ ${r.collection}: 3 }\` or \`{ ${r.collection}: [{ value, count }] }\`).${r.route ? '' : ' A helper count is matched to no route: if no GET page uses it (a POST-only path), list it as empty by design or not a tile.'}`,
       });
       continue;
     }
