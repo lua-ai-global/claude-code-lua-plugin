@@ -2,7 +2,7 @@
 
 All notable changes to the `lua-agent-builder` plugin. Versions follow the tag `release-prod.yml` cuts from `package.json` (`v<version>`). lua-cli is a TypeScript SDK/CLI; it is unrelated to the Lua programming language.
 
-## 1.21.1 (LUA-2815)
+## 1.21.1
 
 ### Added
 

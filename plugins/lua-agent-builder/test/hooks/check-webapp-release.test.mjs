@@ -112,7 +112,7 @@ describe('shared reads no test showed (1.20.14, LUA-2497)', () => {
     }
   });
 
-  test('a page that counts a shared collection gets a warn-only note until a positive count is recorded (1.21.1, LUA-2815)', () => {
+  test('a page that counts a shared collection gets a warn-only note until a positive count is recorded (1.21.1)', () => {
     const dir = mkdtempSync(join(tmpdir(), 'lua-shared-count-release-'));
     try {
       const app = join(dir, 'src', 'apps', 'dashboard');

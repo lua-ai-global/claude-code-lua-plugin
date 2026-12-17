@@ -1,7 +1,7 @@
 // PostToolUse hook for the session's `preview_webapp` (1.20.14, LUA-2497): remembers each route call that showed a
 // record, so the release check (hooks/check-webapp-release.mjs) knows which pages that read a shared collection were
 // seen with one. Silent: it adds no context, and it does nothing outside a build session or for a call without `route`.
-// 1.21.1 (LUA-2815): it also remembers a call that answered a count above 0 or non-empty buckets, for pages that
+// 1.21.1: it also remembers a call that answered a count above 0 or non-empty buckets, for pages that
 // count a shared collection. See lib/shared-read-check.mjs.
 
 import { runHook, checkNodeVersion, isMainScript, log } from '../lib/hook-runtime.mjs';

@@ -325,7 +325,7 @@ describe('formatSharedFindings', () => {
   });
 });
 
-// 1.21.1 (LUA-2815) — an owner dashboard whose tiles count shared collections, next to a list of the same collection.
+// 1.21.1 — an owner dashboard whose tiles count shared collections, next to a list of the same collection.
 const DASHBOARD_APP = `import { defineWebApp, route, Data } from 'lua-cli';
 const crm = Data.shared('crm');
 
@@ -353,7 +353,7 @@ export default defineWebApp({
 });
 `;
 
-describe('count reads (1.21.1, LUA-2815)', () => {
+describe('count reads (1.21.1)', () => {
   let home;
   let dir;
   beforeEach(() => {

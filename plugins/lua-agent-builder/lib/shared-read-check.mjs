@@ -18,7 +18,7 @@
 //     a `Data.shared` collection, and returns a finding for each one no recorded call proved.
 // Static and warn-only like lib/webapp-check.mjs: it never blocks a release.
 //
-// 1.21.1 (LUA-2815) — a page that COUNTS a shared collection (`count` / `countBy`) is "not tested" the same way. A
+// 1.21.1 — a page that COUNTS a shared collection (`count` / `countBy`) is "not tested" the same way. A
 // count answers a number, not a record, so its proof is a `preview_webapp {route}` call of that route that answered 2xx
 // JSON with a `count` above 0 or non-empty `buckets` (or a plain number above 0) as the whole answer or under a key
 // naming the collection (countKeys; matched with keyShows, as for records). A count of 0 proves nothing: that is the
