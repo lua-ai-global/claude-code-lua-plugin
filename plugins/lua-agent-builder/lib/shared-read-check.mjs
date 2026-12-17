@@ -443,8 +443,14 @@ export function checkSharedReads(cwd, proved, reads = sharedPageReads) {
   const out = [];
   for (const r of reads(cwd)) {
     const counts = r.kind === COUNT;
-    const shows = (p) =>
-      p.app === r.app && (counts || p.kind === undefined) && Array.isArray(p.keys) && p.keys.some((k) => keyShows(k, r.collection));
+    const shows = (p) => {
+      if (p.app !== r.app || !Array.isArray(p.keys)) return false;
+      if (!counts) return p.kind === undefined && p.keys.some((k) => keyShows(k, r.collection));
+      if (p.kind === COUNT) return p.keys.some((k) => keyShows(k, r.collection));
+      // A record proof clears a count read only when a key names the collection itself.
+      // The whole answer or a generic list key could be any collection on the route.
+      return p.keys.some((k) => k !== WHOLE && !GENERIC_KEYS.has(k) && keyShows(k, r.collection));
+    };
     const sameRoute = (p) => (r.route === null ? /^\s*(?:GET\s+)?\//i.test(p.route) : routeMatches(r.route, p.route));
     if (proved.some((p) => shows(p) && sameRoute(p))) continue;
     const where = r.route ? `\`${r.route}\` of app "${r.app}"` : `A helper of app "${r.app}"`;

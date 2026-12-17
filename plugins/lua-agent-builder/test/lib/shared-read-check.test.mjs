@@ -435,6 +435,12 @@ describe('count reads (1.21.1)', () => {
     // Records of another collection do not clear the count of leads.
     const escalations = [{ app: 'dashboard', route: 'GET /leads', keys: ['escalations'] }];
     expect(untested(escalations)).toContain('shared-count-untested `GET /leads` of app "dashboard" leads');
+    // Records under the whole answer or a generic list key could be any collection, so they clear no count read.
+    for (const key of ['*', 'items', 'data']) {
+      const loose = [{ app: 'dashboard', route: 'GET /leads', keys: [key] }];
+      expect(untested(loose)).toContain('shared-count-untested `GET /leads` of app "dashboard" leads');
+      expect(untested(loose)).not.toContain('shared-untested `GET /leads` of app "dashboard" leads');
+    }
     const countOnly = [{ app: 'dashboard', route: 'GET /leads', kind: 'count', keys: ['leads'] }];
     expect(untested(countOnly)).toContain('shared-untested `GET /leads` of app "dashboard" leads');
     expect(untested(countOnly)).not.toContain('shared-count-untested `GET /leads` of app "dashboard" leads');
