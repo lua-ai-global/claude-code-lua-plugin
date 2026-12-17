@@ -436,7 +436,7 @@ describe('count reads (1.21.1)', () => {
     const escalations = [{ app: 'dashboard', route: 'GET /leads', keys: ['escalations'] }];
     expect(untested(escalations)).toContain('shared-count-untested `GET /leads` of app "dashboard" leads');
     // Records under the whole answer or a generic list key could be any collection, so they clear no count read.
-    for (const key of ['*', 'items', 'data']) {
+    for (const key of ['*', 'items', 'data', 'Items', 'DATA']) {
       const loose = [{ app: 'dashboard', route: 'GET /leads', keys: [key] }];
       expect(untested(loose)).toContain('shared-count-untested `GET /leads` of app "dashboard" leads');
       expect(untested(loose)).not.toContain('shared-untested `GET /leads` of app "dashboard" leads');

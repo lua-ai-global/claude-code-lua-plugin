@@ -23,8 +23,9 @@
 // JSON with a `count` above 0 or non-empty `buckets` (or a plain number above 0) as the whole answer or under a key
 // naming the collection (countKeys; matched with keyShows, as for records). A count of 0 proves nothing: that is the
 // tile showing 0 because no test wrote a row. Count reads get their own rule (`shared-count-untested`) and their own
-// stored entries (`{app, route, kind: 'count', keys, at}`), so a record entry never clears a count read, and a count
-// entry never clears a record read. There is no hook on test chats, so which collection a test wrote is not known: a positive count is it.
+// stored entries (`{app, route, kind: 'count', keys, at}`). A count entry never clears a record read. A record entry
+// clears a count read only under a key naming the collection (not the whole answer or a generic list key), because
+// records shown prove the collection has rows. There is no hook on test chats, so which collection a test wrote is not known: a positive count is it.
 
 import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -449,7 +450,7 @@ export function checkSharedReads(cwd, proved, reads = sharedPageReads) {
       if (p.kind === COUNT) return p.keys.some((k) => keyShows(k, r.collection));
       // A record proof clears a count read only when a key names the collection itself.
       // The whole answer or a generic list key could be any collection on the route.
-      return p.keys.some((k) => k !== WHOLE && !GENERIC_KEYS.has(k) && keyShows(k, r.collection));
+      return p.keys.some((k) => k !== WHOLE && !GENERIC_KEYS.has(k.toLowerCase()) && keyShows(k, r.collection));
     };
     const sameRoute = (p) => (r.route === null ? /^\s*(?:GET\s+)?\//i.test(p.route) : routeMatches(r.route, p.route));
     if (proved.some((p) => shows(p) && sameRoute(p))) continue;
