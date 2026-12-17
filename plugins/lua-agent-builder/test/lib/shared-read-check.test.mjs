@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   callRecordKeys,
+  callCountKeys,
   callShowsRecord,
   checkSharedReads,
   formatSharedFindings,
@@ -17,6 +18,7 @@ import {
   routeMatches,
   sharedPageReads,
   sharedReadsIn,
+  countKeys,
   toolAnswer,
 } from '../../lib/shared-read-check.mjs';
 
@@ -84,15 +86,22 @@ async function listLeads() { return ns.get('leads', {}); }`;
     expect(sharedReadsIn(text).map((r) => `${r.route} ${r.namespace}/${r.collection}`)).toEqual(['GET /a one/x', 'GET /b two/y', 'GET /c three/z']);
   });
 
-  test('a shared query is a read (1.20.16); count and countBy answer numbers, so they are not', () => {
+  test('a shared query is a record read (1.20.16); count and countBy are count reads, not record reads (1.21.1)', () => {
     const text = `export default defineWebApp({ routes: {
   'GET /a': route({ handler: () => Data.shared('crm').query('leads', { fields: { name: 1 } }) }),
   'GET /b': route({ handler: () => { const s = Data.shared('crm'); return s.query('deals', {}); } }),
   'GET /c': route({ handler: () => Data.shared('crm').count('leads', {}) }),
   'GET /d': route({ handler: () => { const s = Data.shared('crm'); return s.countBy('deals', { field: 'stage' }); } }),
+  'POST /e': route({ handler: () => Data.shared('crm').count('leads', {}) }),
 } });`;
-    expect(sharedReadsIn(text).map((r) => `${r.route} ${r.namespace}/${r.collection}`)).toEqual(['GET /a crm/leads', 'GET /b crm/deals']);
+    expect(sharedReadsIn(text).map((r) => `${r.route} ${r.namespace}/${r.collection} ${r.kind ?? 'record'}`)).toEqual([
+      'GET /a crm/leads record',
+      'GET /b crm/deals record',
+      'GET /c crm/leads count',
+      'GET /d crm/deals count',
+    ]);
     expect(sharedReadsIn("Data.query('leads', {})")).toEqual([]);
+    expect(sharedReadsIn("Data.count('leads', {})")).toEqual([]);
   });
 
   test('a binding below its helper (hoisted function) still names its namespace', () => {
@@ -303,5 +312,277 @@ describe('formatSharedFindings', () => {
     const many = formatSharedFindings([f(1), f(2), f(3)], 2);
     expect(many).toContain('… and 1 more.');
     expect(many).not.toContain('m3');
+    expect(text).not.toContain('read or count');
+    expect(text).not.toContain('count above 0');
+  });
+
+  test('with a count finding it says what a count route needs, and that an empty-by-design collection can still go out', () => {
+    const text = formatSharedFindings([{ rule: 'shared-count-untested', file: 'a/app.ts', line: 4, message: 'c4' }]);
+    expect(text).toContain('these pages read or count records');
+    expect(text).toContain('- a/app.ts:4 [shared-count-untested] c4');
+    expect(text).toContain('count above 0 (or non-empty buckets)');
+    expect(text).toContain('empty by design can still be released');
+  });
+});
+
+// 1.21.1 (LUA-2815) — an owner dashboard whose tiles count shared collections, next to a list of the same collection.
+const DASHBOARD_APP = `import { defineWebApp, route, Data } from 'lua-cli';
+const crm = Data.shared('crm');
+
+export default defineWebApp({
+  name: 'dashboard',
+  pages: { root: './web' },
+  routes: {
+    'GET /stats/new-leads': route({
+      handler: async () => crm.count('leads', { filter: { state: 'new' } }),
+    }),
+    'GET /stats/pipeline': route({
+      handler: async () => Data.shared('crm').countBy('deals', { field: 'stage' }),
+    }),
+    'GET /leads': route({
+      handler: async () => {
+        const total = await crm.count('leads', {});
+        const page = await crm.query('leads', { fields: { name: 1, state: 1 }, limit: 20 });
+        return { leads: page.data, total };
+      },
+    }),
+    'POST /leads/:id/close': route({
+      handler: async ({ params }) => crm.count('leads', { filter: { id: params.id } }),
+    }),
+  },
+});
+`;
+
+describe('count reads (1.21.1, LUA-2815)', () => {
+  let home;
+  let dir;
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), 'lua-shared-counts-'));
+    dir = mkdtempSync(join(tmpdir(), 'lua-shared-count-pages-'));
+    const app = join(dir, 'owner', 'src', 'apps', 'dashboard');
+    mkdirSync(app, { recursive: true });
+    writeFileSync(join(app, 'app.ts'), DASHBOARD_APP);
+  });
+  afterEach(() => {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const at = () => new Date('2026-12-18T09:00:00Z');
+  const preview = (route, body) => ({
+    tool_input: { name: 'dashboard', route },
+    tool_response: { structuredContent: { url: 'u', call: { status: 200, bodyKind: 'json', body: fenced(body) } } },
+  });
+  const proveAll = (path) => readRecord('bs_c', path).proved;
+  const untested = (proved) => checkSharedReads(dir, proved).map((f) => `${f.rule} ${f.message.split(' counts')[0].split(' reads')[0]} ${f.message.match(/collection "([^"]+)"/)[1]}`);
+
+  test('each GET count route is a count read; a route that lists and counts one collection gives both kinds', () => {
+    expect(sharedPageReads(dir).map((r) => `${r.route} ${r.collection} ${r.kind ?? 'record'}`)).toEqual([
+      'GET /stats/new-leads leads count',
+      'GET /stats/pipeline deals count',
+      'GET /leads leads count',
+      'GET /leads leads record',
+    ]);
+  });
+
+  test('with no preview, every count route gets a shared-count-untested note that says the tile shows 0', () => {
+    const findings = checkSharedReads(dir, []);
+    expect(untested([])).toEqual([
+      'shared-count-untested `GET /stats/new-leads` of app "dashboard" leads',
+      'shared-count-untested `GET /stats/pipeline` of app "dashboard" deals',
+      'shared-count-untested `GET /leads` of app "dashboard" leads',
+      'shared-untested `GET /leads` of app "dashboard" leads',
+    ]);
+    expect(findings[0]).toMatchObject({ file: join('owner', 'src', 'apps', 'dashboard', 'app.ts'), line: 9 });
+    expect(findings[0].message).toContain('no preview_webapp call of that route answered a "leads" count above 0 this session');
+    expect(findings[0].message).toContain('Its tile will show 0 until a test chat writes a "leads" row');
+  });
+
+  test('a preview answering count 0 still warns; count 3 clears that route only', () => {
+    const path = recordPath('bs_c', home);
+    expect(recordPreviewCall(preview('GET /stats/new-leads', { count: 0 }), 'bs_c', path, at)).toBeNull();
+    expect(proveAll(path)).toEqual([]);
+    expect(untested([])).toContain('shared-count-untested `GET /stats/new-leads` of app "dashboard" leads');
+    expect(recordPreviewCall(preview('GET /stats/new-leads', { count: 3 }), 'bs_c', path, at)).toEqual({
+      app: 'dashboard',
+      route: 'GET /stats/new-leads',
+      kind: 'count',
+      keys: ['*'],
+      at: '2026-12-18T09:00:00.000Z',
+    });
+    const after = untested(proveAll(path));
+    expect(after).not.toContain('shared-count-untested `GET /stats/new-leads` of app "dashboard" leads');
+    expect(after).toContain('shared-count-untested `GET /stats/pipeline` of app "dashboard" deals');
+    // A later empty answer keeps the earlier proof, as for records.
+    recordPreviewCall(preview('GET /stats/new-leads', { count: 0 }), 'bs_c', path, at);
+    expect(proveAll(path)).toHaveLength(1);
+  });
+
+  test('empty buckets warn; non-empty buckets clear', () => {
+    const path = recordPath('bs_c', home);
+    expect(recordPreviewCall(preview('GET /stats/pipeline', { buckets: [], truncated: false }), 'bs_c', path, at)).toBeNull();
+    expect(untested(proveAll(path))).toContain('shared-count-untested `GET /stats/pipeline` of app "dashboard" deals');
+    recordPreviewCall(preview('GET /stats/pipeline', { buckets: [{ value: 'viewing', count: 2 }], truncated: false }), 'bs_c', path, at);
+    expect(untested(proveAll(path))).not.toContain('shared-count-untested `GET /stats/pipeline` of app "dashboard" deals');
+  });
+
+  test('a record entry does not clear a count read, and a count entry does not clear a record read', () => {
+    const recordOnly = [{ app: 'dashboard', route: 'GET /leads', keys: ['leads'] }];
+    expect(untested(recordOnly)).toContain('shared-count-untested `GET /leads` of app "dashboard" leads');
+    expect(untested(recordOnly)).not.toContain('shared-untested `GET /leads` of app "dashboard" leads');
+    const countOnly = [{ app: 'dashboard', route: 'GET /leads', kind: 'count', keys: ['leads'] }];
+    expect(untested(countOnly)).toContain('shared-untested `GET /leads` of app "dashboard" leads');
+    expect(untested(countOnly)).not.toContain('shared-count-untested `GET /leads` of app "dashboard" leads');
+    // A count entry of another app or route, or one without keys, proves nothing here.
+    expect(
+      untested([
+        { app: 'other', route: 'GET /leads', kind: 'count', keys: ['*'] },
+        { app: 'dashboard', route: 'GET /stats/pipeline', kind: 'count', keys: ['*'] },
+        { app: 'dashboard', route: 'GET /leads', kind: 'count', keys: [] },
+      ]),
+    ).toContain('shared-count-untested `GET /leads` of app "dashboard" leads');
+  });
+
+  test('one preview that shows both a record and a positive count stores both entries and clears both reads', () => {
+    const path = recordPath('bs_c', home);
+    const entry = recordPreviewCall(preview('GET /leads', { items: [{ name: 'Pavel Novak', state: 'new' }], leads: { count: 1 } }), 'bs_c', path, at);
+    expect(entry).toMatchObject({ route: 'GET /leads', keys: ['items'] });
+    expect(proveAll(path).map((p) => `${p.kind ?? 'record'} ${p.keys.join(',')}`)).toEqual(['record items', 'count leads']);
+    const left = untested(proveAll(path));
+    expect(left.filter((l) => l.includes('GET /leads`'))).toEqual([]);
+  });
+
+  test('a helper count is proved by a positive count of its collection on any GET route of the app', () => {
+    const reads = () => [{ app: 'dashboard', route: null, namespace: 'crm', collection: 'leads', file: 'lib/stats.ts', line: 3, kind: 'count' }];
+    expect(checkSharedReads(dir, [], reads)).toHaveLength(1);
+    expect(checkSharedReads(dir, [{ app: 'dashboard', route: 'GET /home', kind: 'count', keys: ['leads'] }], reads)).toEqual([]);
+    expect(checkSharedReads(dir, [{ app: 'dashboard', route: 'GET /home', kind: 'count', keys: ['escalations'] }], reads)).toHaveLength(1);
+    expect(checkSharedReads(dir, [{ app: 'dashboard', route: 'POST /home', kind: 'count', keys: ['leads'] }], reads)).toHaveLength(1);
+    expect(checkSharedReads(dir, [], reads)[0].message).toContain('A helper of app "dashboard" counts the shared collection "leads"');
+  });
+
+  test('a 1.21.0 store file (record entries only) still loads; count entries load beside them; unknown kinds are dropped', () => {
+    const path = recordPath('bs_c', home);
+    mkdirSync(join(home, '.cache', 'lua-agent-builder'), { recursive: true });
+    const old = { app: 'leads', route: 'GET /leads', keys: ['leads'], at: '2026-12-01T10:00:00.000Z' };
+    writeFileSync(path, JSON.stringify({ sessionId: 'bs_c', proved: [old] }));
+    expect(readRecord('bs_c', path).proved).toEqual([old]);
+    const count = { app: 'dashboard', route: 'GET /stats/new-leads', kind: 'count', keys: ['*', 7], at: '2026-12-18T09:00:00.000Z' };
+    const keyless = { app: 'dashboard', route: 'GET /stats/old', kind: 'count' };
+    writeFileSync(path, JSON.stringify({ sessionId: 'bs_c', proved: [old, count, keyless, { app: 'x', route: 'GET /y', kind: 'sum' }, { app: 'x', kind: 'count' }] }));
+    expect(readRecord('bs_c', path).proved).toEqual([old, { ...count, keys: ['*'] }, { ...keyless, keys: [] }]);
+    // A new count proof is added without dropping the old record proof.
+    writeFileSync(path, JSON.stringify({ sessionId: 'bs_c', proved: [old, count] }));
+    recordPreviewCall(preview('GET /stats/pipeline', { buckets: [{ value: 'offer', count: 1 }] }), 'bs_c', path, at);
+    // (A countBy answer's bucket rows also read as records under the key `buckets`, as before 1.21.1; that key names no collection.)
+    expect(readRecord('bs_c', path).proved.map((p) => `${p.route} ${p.kind ?? 'record'} ${p.keys.join(',')}`)).toEqual([
+      'GET /leads record leads',
+      'GET /stats/new-leads count *',
+      'GET /stats/pipeline record buckets',
+      'GET /stats/pipeline count *',
+    ]);
+  });
+
+  describe('a count proves only the collection it sits under', () => {
+    const TILES_APP = `import { defineWebApp, route, Data } from 'lua-cli';
+const crm = Data.shared('crm');
+
+export default defineWebApp({
+  name: 'dashboard',
+  routes: {
+    'GET /dashboard': route({
+      handler: async () => ({ leads: await crm.count('leads', {}), escalations: await crm.count('escalations', {}) }),
+    }),
+  },
+});
+`;
+    beforeEach(() => writeFileSync(join(dir, 'owner', 'src', 'apps', 'dashboard', 'app.ts'), TILES_APP));
+    const tiles = (path) => untested(proveAll(path)).filter((l) => l.includes('GET /dashboard'));
+
+    test('(a) two count tiles on one route: the one above 0 is proved, the one at 0 still warns', () => {
+      const path = recordPath('bs_c', home);
+      recordPreviewCall(preview('GET /dashboard', { leads: { count: 0 }, escalations: { count: 3 } }), 'bs_c', path, at);
+      expect(tiles(path)).toEqual(['shared-count-untested `GET /dashboard` of app "dashboard" leads']);
+    });
+
+    test('(b) a record list whose items carry a numeric count proves no count read', () => {
+      const path = recordPath('bs_c', home);
+      recordPreviewCall(preview('GET /dashboard', { escalations: [{ id: 'e1', count: 2 }], leads: { count: 0 } }), 'bs_c', path, at);
+      expect(proveAll(path).filter((p) => p.kind === 'count')).toEqual([]);
+      expect(tiles(path)).toEqual([
+        'shared-count-untested `GET /dashboard` of app "dashboard" leads',
+        'shared-count-untested `GET /dashboard` of app "dashboard" escalations',
+      ]);
+    });
+
+    test('(c) a plain number under a key naming the collection proves it ({ leads: 3 })', () => {
+      const path = recordPath('bs_c', home);
+      recordPreviewCall(preview('GET /dashboard', { leads: 3, escalations: 0 }), 'bs_c', path, at);
+      expect(tiles(path)).toEqual(['shared-count-untested `GET /dashboard` of app "dashboard" escalations']);
+    });
+
+    test('(d) a whole-answer { count: 3 } proves every count read of its route', () => {
+      const path = recordPath('bs_c', home);
+      recordPreviewCall(preview('GET /dashboard', { count: 3 }), 'bs_c', path, at);
+      expect(tiles(path)).toEqual([]);
+    });
+
+    test('a bare bucket list proves the route as a whole, or the collection its key names; a record list or all-zero buckets prove nothing', () => {
+      const stages = [{ value: 'new', count: 2 }, { value: 'viewing', count: 1 }];
+      const whole = recordPath('bs_w', home);
+      recordPreviewCall(preview('GET /dashboard', stages), 'bs_w', whole, at);
+      expect(untested(readRecord('bs_w', whole).proved).filter((l) => l.includes('GET /dashboard'))).toEqual([]);
+      const keyed = recordPath('bs_k', home);
+      recordPreviewCall(preview('GET /dashboard', { leads: stages }), 'bs_k', keyed, at);
+      expect(untested(readRecord('bs_k', keyed).proved).filter((l) => l.includes('GET /dashboard'))).toEqual([
+        'shared-count-untested `GET /dashboard` of app "dashboard" escalations',
+      ]);
+      const records = recordPath('bs_r', home);
+      recordPreviewCall(preview('GET /dashboard', [{ id: 'l1', name: 'Pavel Novak', count: 2 }]), 'bs_r', records, at);
+      recordPreviewCall(preview('GET /dashboard', [{ value: 'new', count: 0 }]), 'bs_r', records, at);
+      expect(readRecord('bs_r', records).proved.filter((p) => p.kind === 'count')).toEqual([]);
+      expect(untested(readRecord('bs_r', records).proved).filter((l) => l.includes('GET /dashboard'))).toHaveLength(2);
+    });
+
+    test('the warning says which answer shapes prove the count', () => {
+      const [finding] = checkSharedReads(dir, []);
+      expect(finding.message).toContain('either as the whole answer (`{ count }`, `{ buckets }` or the bare bucket list `[{ value, count }]`) or under a key naming the collection (`{ leads: { count: 3 } }`, `{ leads: 3 }` or `{ leads: [{ value, count }] }`)');
+    });
+  });
+
+  test('countKeys: where a positive count sits', () => {
+    expect(countKeys({ count: 3 })).toEqual(['*']);
+    expect(countKeys({ buckets: [{ value: 'new', count: 4 }], truncated: false })).toEqual(['*']);
+    expect(countKeys({ leads: { count: 2 }, deals: { count: 0 } })).toEqual(['leads']);
+    expect(countKeys({ stats: { leads: 3, deals: 0 } })).toEqual(['leads']);
+    expect(countKeys({ newLeads: 3 })).toEqual(['newLeads']);
+    expect(countKeys({ data: 3, items: 2, count: 0 })).toEqual([]);
+    expect(countKeys([{ label: 'Leads', value: { count: 1 } }])).toEqual([]);
+    expect(countKeys({ escalations: [{ id: 'e1', count: 2 }] })).toEqual([]);
+    expect(countKeys({ count: 0 })).toEqual([]);
+    // A bare countBy bucket list (`(await crm.countBy('leads', { field: 'stage' })).buckets`).
+    expect(countKeys([{ value: 'new', count: 2 }, { value: 'viewing', count: 0 }])).toEqual(['*']);
+    expect(countKeys({ leads: [{ value: 'new', count: 2 }] })).toEqual(['leads']);
+    expect(countKeys({ buckets: [{ value: 'new', count: 2 }], truncated: false })).toEqual(['*']);
+    expect(countKeys([{ id: 'l1', name: 'Pavel Novak', count: 2 }])).toEqual([]);
+    expect(countKeys([{ value: 'new', count: 2, id: 'x' }])).toEqual([]);
+    expect(countKeys([{ value: 'new', count: 2 }, { value: 'won' }])).toEqual([]);
+    expect(countKeys([{ value: 'new', count: 0 }, { value: 'won', count: 0 }])).toEqual([]);
+    expect(countKeys([])).toEqual([]);
+    expect(countKeys({ buckets: [] })).toEqual([]);
+    expect(countKeys({ count: '3' })).toEqual([]);
+    expect(countKeys({ leads: { count: 5, sample: true } })).toEqual([]);
+    expect(countKeys({ a: { b: { c: { d: { count: 1 } } } } })).toEqual([]);
+    expect(countKeys(null)).toEqual([]);
+    expect(countKeys(3)).toEqual([]);
+    // keyShows is unchanged: `newLeads` names no collection, so `{ newLeads: 3 }` proves nothing about `leads`.
+    expect(keyShows('newLeads', 'leads')).toBe(false);
+    expect(callCountKeys({ status: 200, bodyKind: 'json', body: fenced({ count: 3 }) })).toEqual(['*']);
+    expect(callCountKeys({ status: 200, body: { leads: 3 } })).toEqual(['leads']);
+    expect(callCountKeys({ status: 500, bodyKind: 'json', body: fenced({ count: 3 }) })).toEqual([]);
+    expect(callCountKeys({ status: 200, bodyKind: 'text', body: '3' })).toEqual([]);
+    expect(callCountKeys({ status: 200, bodyKind: 'json', truncated: true, body: fenced('{"count": 3, "x": "a') })).toEqual([]);
+    expect(callCountKeys({ status: '200', body: { count: 3 } })).toEqual([]);
+    expect(callCountKeys(null)).toEqual([]);
   });
 });

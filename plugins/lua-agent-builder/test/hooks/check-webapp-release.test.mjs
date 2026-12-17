@@ -111,6 +111,34 @@ describe('shared reads no test showed (1.20.14, LUA-2497)', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test('a page that counts a shared collection gets a warn-only note until a positive count is recorded (1.21.1, LUA-2815)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lua-shared-count-release-'));
+    try {
+      const app = join(dir, 'src', 'apps', 'dashboard');
+      mkdirSync(app, { recursive: true });
+      writeFileSync(
+        join(app, 'app.ts'),
+        "const crm = Data.shared('crm');\nexport default defineWebApp({ routes: {\n  'GET /stats/new-leads': route({ handler: () => crm.count('leads', { filter: { state: 'new' } }) }),\n} });\n",
+      );
+      const env = { ...SESSION, LUA_BUILD_SESSION_ID: 'bs_count-1' };
+      const shared = (cwd, e) => sharedFindings(cwd, e, dir);
+      const release = decide({ tool_name: RELEASE, cwd: dir }, env, () => [], () => [dir], shared);
+      expect(release.warn).toContain(`${join('src', 'apps', 'dashboard', 'app.ts')}:3 [shared-count-untested]`);
+      expect(release.warn).toContain('Its tile will show 0 until a test chat writes a "leads" row');
+      expect(release.warn).toContain('empty by design can still be released');
+      expect(release.block).toBeUndefined();
+      const record = join(dir, '.cache', 'lua-agent-builder', 'shared-reads-bs_count-1.json');
+      mkdirSync(dirname(record), { recursive: true });
+      // A record proof of the same route does not clear the count read; a count proof does.
+      writeFileSync(record, JSON.stringify({ sessionId: 'bs_count-1', proved: [{ app: 'dashboard', route: 'GET /stats/new-leads', keys: ['*'] }] }));
+      expect(decide({ tool_name: RELEASE, cwd: dir }, env, () => [], () => [dir], shared).warn).toContain('[shared-count-untested]');
+      writeFileSync(record, JSON.stringify({ sessionId: 'bs_count-1', proved: [{ app: 'dashboard', route: 'GET /stats/new-leads', kind: 'count', keys: ['*'] }] }));
+      expect(decide({ tool_name: RELEASE, cwd: dir }, env, () => [], () => [dir], shared)).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('hooks.json', () => {

@@ -2,6 +2,13 @@
 
 All notable changes to the `lua-agent-builder` plugin. Versions follow the tag `release-prod.yml` cuts from `package.json` (`v<version>`). lua-cli is a TypeScript SDK/CLI; it is unrelated to the Lua programming language.
 
+## 1.21.1 (LUA-2815)
+
+### Added
+
+- **`shared-count-untested`, a warn-only release note for pages that count a shared collection** (`lib/shared-read-check.mjs`, `hooks/record-preview-call.mjs`, `hooks/check-webapp-release.mjs`, `lib/knowledge/build-session.md` §5 and the hooks table). Since 1.20.16 the builder is told to show numbers with `Data.count` / `Data.countBy`, and `shared-untested` skipped those reads, so a dashboard tile counting a shared collection no test chat wrote to went out showing 0 with no note. Before `request_release`, each web-app GET route (and each helper) that calls `count` or `countBy` on a `Data.shared` collection is now named until a `preview_webapp {route}` call of that route answered 2xx JSON with a `count` above 0, non-empty `buckets` or a plain number above 0 for that collection: as the whole answer (`{ count: 3 }`), or under a key that names the collection (`{ leads: { count: 3 } }`, `{ leads: 3 }`), at most three levels down. A bare countBy bucket list (`[{ value, count }]`, every item exactly those two fields) with a count above 0 also proves, as the whole answer or under a key naming the collection. A `count` field on a record in a list is not a count answer. A count of 0 or empty buckets proves nothing: that is the tile no test filled. The note says the tile will show 0 until a test chat writes a row and a preview shows a count above 0, and that a collection that is empty by design can still be released (said under "Not tested yet"). Like every check there, it never blocks.
+- The preview record keeps count proofs as their own entries (`{ app, route, kind: 'count', keys, at }`, the keys a positive count sat under) next to record proofs, so a record proof never clears a count read and a count proof never clears a record read. A record file written by 1.21.0 still loads. A count under a key that does not name the collection (`{ total: 3 }`, `{ newLeads: 3 }`) is not recognised and keeps the note: put it under the collection name, or say why under "Not tested yet". On a route with two count tiles, each one needs its own count above 0.
+
 ## 1.21.0
 
 ### New

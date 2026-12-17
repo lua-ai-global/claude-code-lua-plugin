@@ -15,6 +15,8 @@
 // 1.20.14 (LUA-2497): before a release it also names each page route that reads a shared collection and that no
 // `preview_webapp {route}` call showed a record for this session (lib/shared-read-check.mjs). A Leads page went live
 // reading `leads` that nothing wrote, because the builder had been told a test chat could not write shared data.
+// 1.21.1 (LUA-2815): a route that counts a shared collection (`count` / `countBy`) is named too
+// (`shared-count-untested`) until a preview of it answered a count above 0.
 
 import { homedir } from 'node:os';
 import { runHook, checkNodeVersion, isMainScript } from '../lib/hook-runtime.mjs';

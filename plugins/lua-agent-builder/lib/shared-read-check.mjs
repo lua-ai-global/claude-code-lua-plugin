@@ -17,6 +17,14 @@
 //   - checkSharedReads (PreToolUse on request_release) reads each web app's route code, finds the GET routes that read
 //     a `Data.shared` collection, and returns a finding for each one no recorded call proved.
 // Static and warn-only like lib/webapp-check.mjs: it never blocks a release.
+//
+// 1.21.1 (LUA-2815) — a page that COUNTS a shared collection (`count` / `countBy`) is "not tested" the same way. A
+// count answers a number, not a record, so its proof is a `preview_webapp {route}` call of that route that answered 2xx
+// JSON with a `count` above 0 or non-empty `buckets` (or a plain number above 0) as the whole answer or under a key
+// naming the collection (countKeys; matched with keyShows, as for records). A count of 0 proves nothing: that is the
+// tile showing 0 because no test wrote a row. Count reads get their own rule (`shared-count-untested`) and their own
+// stored entries (`{app, route, kind: 'count', keys, at}`), so a record entry never clears a count read, and a count
+// entry never clears a record read. There is no hook on test chats, so which collection a test wrote is not known: a positive count is it.
 
 import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -32,9 +40,12 @@ const MAX_PROVED = 500;
 const ROUTE_KEY = /['"`](GET|POST|PUT|PATCH|DELETE) (\/[^'"`\s]*)['"`]\s*:/g;
 const ROUTES_OPEN = /\broutes\s*:\s*\{/g;
 const SHARED_VAR = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:await\s+)?Data\.shared\(\s*['"`]([^'"`]+)['"`]\s*\)/g;
-const SHARED_READ_DIRECT = /\bData\.shared\(\s*['"`]([^'"`]+)['"`]\s*\)\s*\.\s*(?:get|getEntry|search|query)\(\s*['"`]([^'"`]+)['"`]/g;
-/** Reads that answer records. `count` / `countBy` answer numbers, which no preview record can prove, so they are not listed. */
-const READ_VERBS = '(?:get|getEntry|search|query)';
+const SHARED_READ_DIRECT = /\bData\.shared\(\s*['"`]([^'"`]+)['"`]\s*\)\s*\.\s*(get|getEntry|search|query|count|countBy)\(\s*['"`]([^'"`]+)['"`]/g;
+/** Reads that answer records (`get`, `getEntry`, `search`, `query`) or numbers (`count`, `countBy`: count reads, 1.21.1). */
+const READ_VERBS = '(get|getEntry|search|query|count|countBy)';
+const COUNT_VERBS = new Set(['count', 'countBy']);
+/** The kind a stored count proof carries; a stored entry without `kind` is a record proof (the only shape before 1.21.1). */
+export const COUNT = 'count';
 /** The key a whole-answer record is stored under (a list, or one entry with an id). */
 export const WHOLE = '*';
 /** List keys that say nothing about which collection they hold: a record under them counts for any collection. */
@@ -87,11 +98,12 @@ function closingBrace(text, open) {
 }
 
 /**
- * The shared reads in one route file: `{ route, namespace, collection, line }`. A read inside a route entry (from its
- * key to the next key, or to the end of the `routes` object) belongs to that route. A read anywhere else (a helper,
- * above or below the routes) has `route: null`. Reads in POST/PUT/PATCH/DELETE routes are not page reads: skipped.
+ * The shared reads in one route file: `{ route, namespace, collection, line }`, plus `kind: 'count'` for a `count` /
+ * `countBy` read. A read inside a route entry (from its key to the next key, or to the end of the `routes` object)
+ * belongs to that route. A read anywhere else (a helper, above or below the routes) has `route: null`. Reads in
+ * POST/PUT/PATCH/DELETE routes are not page reads: skipped.
  * @param {string} text
- * @returns {Array<{route: string|null, namespace: string, collection: string, line: number}>}
+ * @returns {Array<{route: string|null, namespace: string, collection: string, line: number, kind?: 'count'}>}
  */
 export function sharedReadsIn(text) {
   const spans = [];
@@ -103,21 +115,22 @@ export function sharedReadsIn(text) {
   }
   const bindings = [...text.matchAll(SHARED_VAR)].map((m) => ({ index: m.index, name: m[1], namespace: m[2] }));
   const reads = [];
-  for (const m of text.matchAll(SHARED_READ_DIRECT)) reads.push({ index: m.index, namespace: m[1], collection: m[2] });
+  for (const m of text.matchAll(SHARED_READ_DIRECT)) reads.push({ index: m.index, namespace: m[1], verb: m[2], collection: m[3] });
   for (const name of new Set(bindings.map((b) => b.name))) {
     const mine = bindings.filter((b) => b.name === name);
     const re = new RegExp(`(?<![\\w$.])${name.replace(/\$/g, '\\$')}\\s*\\.\\s*${READ_VERBS}\\(\\s*['"\`]([^'"\`]+)['"\`]`, 'g');
     for (const m of text.matchAll(re)) {
       // The nearest binding before the read (a handler's own `const crm = …`), else the first one (a hoisted helper).
       const binding = mine.filter((b) => b.index < m.index).pop() ?? mine[0];
-      reads.push({ index: m.index, namespace: binding.namespace, collection: m[1] });
+      reads.push({ index: m.index, namespace: binding.namespace, verb: m[1], collection: m[2] });
     }
   }
   const out = [];
   for (const r of reads.sort((a, b) => a.index - b.index)) {
     const owner = spans.find((s) => s.index <= r.index && r.index < s.end);
     if (owner && owner.method !== 'GET') continue;
-    out.push({ route: owner ? `GET ${owner.path}` : null, namespace: r.namespace, collection: r.collection, line: lineOf(text, r.index) });
+    const read = { route: owner ? `GET ${owner.path}` : null, namespace: r.namespace, collection: r.collection, line: lineOf(text, r.index) };
+    out.push(COUNT_VERBS.has(r.verb) ? { ...read, kind: COUNT } : read);
   }
   return out;
 }
@@ -140,7 +153,8 @@ export function routeMatches(route, called) {
  * The shared reads of every web app's routes under `cwd`: one per GET route and collection, and one per helper read
  * (`route: null`: its route is not known, so any GET route of the app that shows the collection proves it).
  * @param {string} cwd
- * @returns {Array<{app: string, route: string|null, namespace: string, collection: string, file: string, line: number}>}
+ * A route that both lists and counts one collection gives two entries, one of each kind.
+ * @returns {Array<{app: string, route: string|null, namespace: string, collection: string, file: string, line: number, kind?: 'count'}>}
  */
 export function sharedPageReads(cwd) {
   const out = [];
@@ -158,7 +172,7 @@ export function sharedPageReads(cwd) {
         const text = readSmall(file);
         if (text === null) continue;
         for (const r of sharedReadsIn(text)) {
-          const key = `${r.route}|${r.collection}`;
+          const key = `${r.route}|${r.collection}|${r.kind ?? 'record'}`;
           if (seen.has(key)) continue;
           seen.add(key);
           out.push({ app, ...r, file: relative(cwd, file) || basename(file) });
@@ -241,6 +255,68 @@ export function callRecordKeys(call) {
   return recordKeys(body);
 }
 
+/** A countBy bucket list: non-empty, and every item a plain object whose own keys are exactly `value` and a numeric `count`. */
+const isBucketList = (list) =>
+  list.length > 0 &&
+  list.every((b) => {
+    if (b === null || typeof b !== 'object' || Array.isArray(b) || typeof b.count !== 'number') return false;
+    const own = Object.keys(b);
+    return own.length === 2 && own.includes('value') && own.includes('count');
+  });
+
+/**
+ * The keys a parsed answer holds a positive count under, at most three levels down, matched later with keyShows like
+ * record keys: `*` for a whole answer that is one count (`{ count: 3 }`, `{ buckets: [ … ] }`), the key above a
+ * `{ count }` / `{ buckets }` object (`{ leads: { count: 3 } }` → `leads`), and the key of a plain number above 0
+ * (`{ leads: 3 }` → `leads`; not a generic list key such as `data`). A bare bucket list (countBy's `buckets`, returned
+ * unwrapped: `[{ value, count }]`) with a count above 0 counts too, as the whole answer or under its key. Other lists
+ * are not entered: a `count` field on a record in a list (`{ escalations: [{ id, count: 2 }] }`) is a record's field,
+ * not a count answer.
+ * @param {unknown} value
+ * @returns {string[]}
+ */
+export function countKeys(value) {
+  const keys = new Set();
+  const visit = (v, key, depth) => {
+    if (depth > 3) return;
+    if (typeof v === 'number') {
+      if (v > 0 && key !== WHOLE && key !== 'count' && !GENERIC_KEYS.has(key.toLowerCase())) keys.add(key);
+      return;
+    }
+    if (Array.isArray(v)) {
+      if (key !== 'buckets' && isBucketList(v) && v.some((b) => b.count > 0)) keys.add(key);
+      return;
+    }
+    if (v === null || typeof v !== 'object' || v.sample === true) return;
+    if ((typeof v.count === 'number' && v.count > 0) || (Array.isArray(v.buckets) && v.buckets.length > 0)) keys.add(key);
+    for (const [k, child] of Object.entries(v)) visit(child, k, depth + 1);
+  };
+  visit(value, WHOLE, 0);
+  return [...keys];
+}
+
+/**
+ * The count keys a `preview_webapp` answer's `call` (2xx JSON) showed, or []. A body cut at the size cap is not
+ * parsed: count answers are small, so a cut one proves nothing.
+ * @param {unknown} call
+ * @returns {string[]}
+ */
+export function callCountKeys(call) {
+  if (!call || typeof call !== 'object') return [];
+  const c = /** @type {{status?: unknown, body?: unknown, bodyKind?: unknown}} */ (call);
+  if (typeof c.status !== 'number' || c.status < 200 || c.status > 299) return [];
+  if (c.bodyKind !== undefined && c.bodyKind !== 'json') return [];
+  let body = c.body;
+  if (typeof body === 'string') {
+    try {
+      body = JSON.parse(FENCE.exec(body)?.[1] ?? body);
+    } catch {
+      return [];
+    }
+  }
+  return countKeys(body);
+}
+
 /** Whether a call showed at least one record (under any key). */
 export const callShowsRecord = (call) => callRecordKeys(call).length > 0;
 
@@ -251,13 +327,24 @@ export function recordPath(sessionId, home = homedir()) {
   return join(home, '.cache', 'lua-agent-builder', `shared-reads-${sessionId}.json`);
 }
 
-/** @returns {{sessionId: string, proved: Array<{app: string, route: string, keys: string[], at?: string}>}} */
+/**
+ * The session's stored proofs: record entries `{app, route, keys, at}` (no `kind`: the only shape before 1.21.1) and
+ * count entries `{app, route, kind: 'count', keys, at}` (a count entry without `keys` loads with none, so it proves
+ * nothing). Anything else is dropped.
+ * @returns {{sessionId: string, proved: Array<{app: string, route: string, keys: string[], kind?: 'count', at?: string}>}}
+ */
 export function readRecord(sessionId, path = recordPath(sessionId)) {
   try {
     const doc = JSON.parse(readFileSync(path, 'utf8'));
     if (doc?.sessionId === sessionId && Array.isArray(doc.proved)) {
-      const ok = (p) => typeof p?.app === 'string' && typeof p?.route === 'string' && Array.isArray(p?.keys);
-      return { sessionId, proved: doc.proved.filter(ok).map((p) => ({ ...p, keys: p.keys.filter((k) => typeof k === 'string') })) };
+      const proved = [];
+      for (const p of doc.proved) {
+        if (typeof p?.app !== 'string' || typeof p?.route !== 'string') continue;
+        const keys = Array.isArray(p.keys) ? p.keys.filter((k) => typeof k === 'string') : null;
+        if (p.kind === COUNT) proved.push({ ...p, keys: keys ?? [] });
+        else if (p.kind === undefined && keys) proved.push({ ...p, keys });
+      }
+      return { sessionId, proved };
     }
   } catch {
     /* none yet, or unreadable: nothing is proved */
@@ -297,8 +384,10 @@ export function toolAnswer(response) {
 }
 
 /**
- * PostToolUse on `preview_webapp`: remember a route call that showed a record. Returns the stored entry, or null with
- * `why` naming the reason (`unread` when the answer had no `call` this code could read: a changed result shape).
+ * PostToolUse on `preview_webapp`: remember a route call that showed a record and, as a separate entry (1.21.1), one
+ * that showed a positive count, with the keys it sat under (countKeys). Returns the stored record entry (else the count entry), null when
+ * the call showed neither, or `{why}` (`unread` when the answer had no `call` this code could read: a changed result
+ * shape). A later call that shows nothing keeps the earlier proof.
  * Two hooks that run at once can both read the old file; the write is checked and retried, so neither proof is lost.
  * @param {{tool_input?: unknown, tool_response?: unknown}|null} input
  * @param {string|null} sessionId
@@ -311,33 +400,53 @@ export function recordPreviewCall(input, sessionId, path = sessionId ? recordPat
   if (typeof args.name !== 'string' || typeof args.route !== 'string') return null;
   const answer = toolAnswer(input?.tool_response);
   if (!answer) return { why: 'unread' };
+  const route = args.route.trim().replace(/\s+/, ' ');
+  const at = now().toISOString();
   const keys = callRecordKeys(answer.call);
-  if (!keys.length) return null;
-  const entry = { app: args.name, route: args.route.trim().replace(/\s+/, ' '), keys, at: now().toISOString() };
+  const counted = callCountKeys(answer.call);
+  const entries = [
+    ...(keys.length ? [{ app: args.name, route, keys, at }] : []),
+    ...(counted.length ? [{ app: args.name, route, kind: COUNT, keys: counted, at }] : []),
+  ];
+  if (!entries.length) return null;
+  const same = (a, b) => a.app === b.app && a.route === b.route && a.kind === b.kind;
   for (let attempt = 0; attempt < 3; attempt++) {
-    const proved = readRecord(sessionId, path).proved.filter((p) => !(p.app === entry.app && p.route === entry.route));
-    proved.push(entry);
+    const proved = readRecord(sessionId, path).proved.filter((p) => !entries.some((e) => same(p, e)));
+    proved.push(...entries);
     writeRecord({ sessionId, proved: proved.slice(-MAX_PROVED) }, path);
-    if (readRecord(sessionId, path).proved.some((p) => p.app === entry.app && p.route === entry.route)) break;
+    const stored = readRecord(sessionId, path).proved;
+    if (entries.every((e) => stored.some((p) => same(p, e)))) break;
   }
-  return entry;
+  return entries[0];
 }
 
 /**
- * Findings for the shared reads no recorded call proved.
+ * Findings for the shared reads no recorded call proved. A record read needs a record entry that shows its collection;
+ * a count read needs a count entry of its route (of any GET route of the app, for a helper's count) that shows it.
  * @param {string} cwd
- * @param {Array<{app: string, route: string, keys: string[]}>} proved
+ * @param {Array<{app: string, route: string, keys?: string[], kind?: 'count'}>} proved
  * @param {(cwd: string) => ReturnType<typeof sharedPageReads>} [reads]
  * @returns {Array<{rule: string, file: string, line: number, message: string}>}
  */
 export function checkSharedReads(cwd, proved, reads = sharedPageReads) {
   const out = [];
   for (const r of reads(cwd)) {
-    const shows = (p) => p.app === r.app && p.keys.some((k) => keyShows(k, r.collection));
+    const counts = r.kind === COUNT;
+    const shows = (p) =>
+      p.app === r.app && (counts ? p.kind === COUNT : p.kind === undefined) && Array.isArray(p.keys) && p.keys.some((k) => keyShows(k, r.collection));
     const sameRoute = (p) => (r.route === null ? /^\s*(?:GET\s+)?\//i.test(p.route) : routeMatches(r.route, p.route));
     if (proved.some((p) => shows(p) && sameRoute(p))) continue;
     const where = r.route ? `\`${r.route}\` of app "${r.app}"` : `A helper of app "${r.app}"`;
     const which = r.route ? 'that route' : 'any GET route of the app';
+    if (counts) {
+      out.push({
+        rule: 'shared-count-untested',
+        file: r.file,
+        line: r.line,
+        message: `${where} counts the shared collection "${r.collection}" (Data.shared('${r.namespace}')), and no preview_webapp call of ${which} answered a "${r.collection}" count above 0 this session. Its tile will show 0 until a test chat writes a "${r.collection}" row and a preview of ${which} shows a count above 0, either as the whole answer (\`{ count }\`, \`{ buckets }\` or the bare bucket list \`[{ value, count }]\`) or under a key naming the collection (\`{ ${r.collection}: { count: 3 } }\`, \`{ ${r.collection}: 3 }\` or \`{ ${r.collection}: [{ value, count }] }\`).`,
+      });
+      continue;
+    }
     out.push({
       rule: 'shared-untested',
       file: r.file,
@@ -353,10 +462,14 @@ export function formatSharedFindings(findings, max = 12) {
   if (!findings.length) return null;
   const shown = findings.slice(0, max).map((f) => `- ${f.file}:${f.line} [${f.rule}] ${f.message}`);
   const more = findings.length > max ? [`- … and ${findings.length - max} more.`] : [];
+  const counts = findings.some((f) => f.rule === 'shared-count-untested');
   return [
-    '[lua] Hand-off check before this release: these pages read records another agent hands over, and nothing in this session showed one there.',
+    `[lua] Hand-off check before this release: these pages ${counts ? 'read or count' : 'read'} records another agent hands over, and nothing in this session showed one there.`,
     ...shown,
     ...more,
     'A test chat writes shared collections to this session\'s own copy, and preview_webapp {route} reads that copy. So test it now: send the test chat that should write the record, then call preview_webapp {name, route} on the route above and check the record is there with the right fields. If you release without that, list each page under "Not tested yet" in plain words, e.g. "The Leads page hasn\'t been checked: no test chat has written a lead yet." (build-session.md §5).',
+    ...(counts
+      ? ['For a route that counts, the preview must answer a count above 0 (or non-empty buckets): a count of 0 is the tile no test filled. A collection that is empty by design can still be released; say so under "Not tested yet", e.g. "The New leads tile shows 0: no test chat has written a lead yet."']
+      : []),
   ].join('\n');
 }
